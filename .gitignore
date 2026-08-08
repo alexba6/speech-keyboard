@@ -1,0 +1,7 @@
+/target
+**/target
+*.swp
+
+# Fichiers générés localement (modèles, audio de test)
+/models/
+*.wav

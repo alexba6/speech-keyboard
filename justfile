@@ -1,0 +1,23 @@
+set shell := ["bash", "-uc"]
+
+data_home := env_var_or_default("XDG_DATA_HOME", env_var("HOME") + "/.local/share")
+model_dir := data_home + "/speech-keyboard/models"
+model_file := model_dir + "/ggml-large-v3-turbo-q5_0.bin"
+model_url := "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin"
+
+# Installe les dépendances système nécessaires à la compilation sous Linux
+# (libasound2-dev requis par cpal).
+deps-linux:
+    sudo apt-get update
+    sudo apt-get install -y libasound2-dev pkg-config build-essential
+
+# Télécharge le modèle Whisper par défaut (large-v3-turbo quantifié Q5_0) dans
+# le répertoire de données XDG utilisé par wf-core::paths::models_dir.
+fetch-model:
+    mkdir -p "{{model_dir}}"
+    curl -L --fail -o "{{model_file}}" "{{model_url}}"
+    @echo "Modèle téléchargé dans {{model_file}}"
+
+# Vérifie que tout le workspace compile.
+check:
+    cargo check --workspace --all-targets
