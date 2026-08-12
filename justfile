@@ -5,11 +5,14 @@ model_dir := data_home + "/speech-keyboard/models"
 model_file := model_dir + "/ggml-large-v3-turbo-q5_0.bin"
 model_url := "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin"
 
-# Installe les dépendances système nécessaires à la compilation sous Linux
-# (libasound2-dev requis par cpal).
+# Installe les dépendances système nécessaires à la compilation sous Linux :
+# libasound2-dev pour cpal, cmake/clang pour whisper-rs, libc6-dev-i386 pour
+# contourner un bug connu de bindgen sur Ubuntu (recherche de headers multilib
+# absents : 'gnu/stubs-32.h').
 deps-linux:
     sudo apt-get update
-    sudo apt-get install -y libasound2-dev pkg-config build-essential
+    sudo apt-get install -y libasound2-dev pkg-config build-essential \
+        cmake clang libclang-dev libc6-dev-i386
 
 # Télécharge le modèle Whisper par défaut (large-v3-turbo quantifié Q5_0) dans
 # le répertoire de données XDG utilisé par wf-core::paths::models_dir.

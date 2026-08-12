@@ -25,6 +25,9 @@ pub enum WfError {
 
     #[error("échec de sérialisation de la configuration: {0}")]
     ConfigSerialize(#[from] toml::ser::Error),
+
+    #[error("trousseau de l'OS : {0}")]
+    Keyring(#[from] keyring::Error),
 }
 
 pub type WfResult<T> = Result<T, WfError>;

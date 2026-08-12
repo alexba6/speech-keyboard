@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/wf-core",
     "crates/wf-audio",
+    "crates/wf-stt",
 ]
 
 [workspace.package]
@@ -13,6 +14,7 @@ publish = false
 [workspace.dependencies]
 wf-core = { path = "crates/wf-core" }
 wf-audio = { path = "crates/wf-audio" }
+wf-stt = { path = "crates/wf-stt" }
 
 serde = { version = "1", features = ["derive"] }
 toml = "1"
@@ -22,6 +24,12 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 directories = "6"
 cpal = "0.18"
 hound = "3.5"
+tokio = { version = "1", features = ["sync", "rt-multi-thread", "macros", "time"] }
+async-trait = "0.1"
+whisper-rs = { version = "0.16", features = ["tracing_backend"] }
+keyring = "4"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "multipart", "json"] }
+serde_json = "1"
 
 [profile.dev]
 debug = 1
