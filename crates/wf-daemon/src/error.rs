@@ -15,6 +15,9 @@ pub enum DaemonError {
     #[error("presse-papier : {0}")]
     Clipboard(#[from] arboard::Error),
 
+    #[error("historique : {0}")]
+    Store(#[from] wf_store::StoreError),
+
     #[error("tâche interrompue : {0}")]
     TaskJoin(String),
 }

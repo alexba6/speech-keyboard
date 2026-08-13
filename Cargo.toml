@@ -5,6 +5,7 @@ members = [
     "crates/wf-audio",
     "crates/wf-stt",
     "crates/wf-post",
+    "crates/wf-store",
     "crates/wf-ipc",
     "crates/wf-daemon",
     "crates/wf-cli",
@@ -20,6 +21,7 @@ wf-core = { path = "crates/wf-core" }
 wf-audio = { path = "crates/wf-audio" }
 wf-stt = { path = "crates/wf-stt" }
 wf-post = { path = "crates/wf-post" }
+wf-store = { path = "crates/wf-store" }
 wf-ipc = { path = "crates/wf-ipc" }
 wf-daemon = { path = "crates/wf-daemon" }
 
@@ -31,13 +33,15 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 directories = "6"
 cpal = "0.18"
 hound = "3.5"
-tokio = { version = "1", features = ["sync", "rt-multi-thread", "macros", "time", "net", "io-util"] }
+tokio = { version = "1", features = ["sync", "rt-multi-thread", "macros", "time", "net", "io-util", "fs"] }
 async-trait = "0.1"
 whisper-rs = { version = "0.16", features = ["tracing_backend"] }
 keyring = "4"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "multipart", "json"] }
 serde_json = "1"
 arboard = { version = "3", default-features = false }
+rusqlite = { version = "0.40", features = ["bundled"] }
+uuid = { version = "1", features = ["v4"] }
 
 [profile.dev]
 debug = 1

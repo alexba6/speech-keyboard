@@ -9,6 +9,7 @@ wf-core = { workspace = true }
 wf-audio = { workspace = true }
 wf-stt = { workspace = true }
 wf-post = { workspace = true }
+wf-store = { workspace = true }
 wf-ipc = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }

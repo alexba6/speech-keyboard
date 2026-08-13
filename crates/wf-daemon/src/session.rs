@@ -1,12 +1,16 @@
 //! Boucle de session : capture → VAD/segmentation → transcription des segments
 //! au fil de l'eau → concaténation → post-traitement final → copie
-//! presse-papier.
+//! presse-papier → historique.
 //!
 //! Trois tâches indépendantes, reliées par des canaux :
 //! 1. Un **thread dédié** (pas une tâche async) qui possède la capture cpal et
 //!    relaie ses trames vers un canal async. La poignée de flux cpal doit vivre
 //!    aussi longtemps que la session, donc aussi longtemps que ce thread
-//!    tourne.
+//!    tourne. C'est aussi ce thread qui écrit le WAV de session (si la
+//!    conservation audio est activée) : chaque trame reçue de cpal y est
+//!    ajoutée avant relais, indépendamment des décisions du VAD, pour que le
+//!    WAV reflète l'intégralité de la session (silences compris), pas seulement
+//!    les segments transcrits.
 //! 2. Une tâche async qui consomme les trames, émet le niveau RMS, fait avancer
 //!    le segmenteur, et pousse chaque segment clos dans un second canal. Ne
 //!    bloque jamais sur la transcription : sinon les trames s'accumuleraient
@@ -15,20 +19,21 @@
 //! 3. Un worker de transcription qui reçoit les segments dans l'ordre, les
 //!    transcrit un par un (whisper.cpp sérialise de toute façon ses appels),
 //!    les concatène, puis finalise la session à la fermeture du canal
-//!    (post-traitement `Final`, copie presse-papier).
+//!    (post-traitement `Final`, copie presse-papier, insertion en historique).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::{broadcast, mpsc, Mutex};
 use tracing::{error, info, warn};
 
-use wf_audio::{EnergyVad, Frame, Segmenter, FRAME_SIZE};
+use wf_audio::{EnergyVad, Frame, Segmenter, WavFileWriter, FRAME_SIZE};
 use wf_core::config::Config;
 use wf_core::events::{DaemonState, Event};
 use wf_post::{Context as PostContext, PostProcessor, Stage};
 use wf_stt::SttEngine;
+use wf_store::{NewSession, Store};
 
 use crate::clipboard::ClipboardHandle;
 use crate::DaemonResult;
@@ -40,8 +45,23 @@ pub struct SessionDeps {
     pub engine: Arc<dyn SttEngine>,
     pub post_processor: Arc<dyn PostProcessor>,
     pub clipboard: Option<ClipboardHandle>,
+    pub store: Store,
     pub event_tx: broadcast::Sender<Event>,
     pub state: Arc<Mutex<DaemonState>>,
+}
+
+/// Métadonnées propres à une session, connues avant que sa transcription ne
+/// débute, nécessaires pour l'insérer en historique une fois finalisée.
+struct SessionMeta {
+    id: String,
+    /// Horodatage Unix (secondes) du début de la session.
+    created_at: i64,
+    /// Pour calculer `duration_ms` à la finalisation.
+    started_at: Instant,
+    engine_name: String,
+    /// Chemin relatif au répertoire des enregistrements, `None` si la
+    /// conservation audio est désactivée.
+    audio_rel_path: Option<String>,
 }
 
 /// Poignée sur une session en cours, permettant de demander son arrêt.
@@ -75,6 +95,19 @@ pub fn start(config: &Config, deps: SessionDeps) -> DaemonResult<SessionHandle> 
     let (frame_tx, frame_rx) = mpsc::channel::<Frame>(64);
     let (segment_tx, segment_rx) = mpsc::channel::<Vec<Frame>>(16);
 
+    let session_id = wf_store::new_id();
+    let created_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let audio_rel_path = config
+        .storage
+        .keep_audio
+        .then(|| format!("{session_id}.wav"));
+    let audio_full_path = audio_rel_path
+        .as_ref()
+        .map(|rel_path| deps.store.recordings_dir().join(rel_path));
+
     let device = config.audio.device.clone();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), wf_audio::AudioError>>();
     let bridge_should_stop = Arc::clone(&should_stop);
@@ -85,6 +118,14 @@ pub fn start(config: &Config, deps: SessionDeps) -> DaemonResult<SessionHandle> 
                 let _ = ready_tx.send(Err(err));
                 return;
             }
+        };
+        let mut wav_writer = match audio_full_path.as_ref().map(WavFileWriter::create) {
+            Some(Ok(writer)) => Some(writer),
+            Some(Err(err)) => {
+                let _ = ready_tx.send(Err(err));
+                return;
+            }
+            None => None,
         };
         tracing::debug!(
             device = %capture.device_name,
@@ -103,6 +144,11 @@ pub fn start(config: &Config, deps: SessionDeps) -> DaemonResult<SessionHandle> 
             match capture.frames.recv_timeout(Duration::from_millis(100)) {
                 Ok(frame) => {
                     received += 1;
+                    if let Some(writer) = wav_writer.as_mut() {
+                        if let Err(err) = writer.write_frame(&frame) {
+                            warn!(error = %err, "échec de l'écriture du WAV de session");
+                        }
+                    }
                     if frame_tx.blocking_send(frame).is_err() {
                         tracing::debug!(received, "canal async fermé, fin du thread de capture");
                         break;
@@ -115,13 +161,19 @@ pub fn start(config: &Config, deps: SessionDeps) -> DaemonResult<SessionHandle> 
                 }
             }
         }
+        if let Some(writer) = wav_writer {
+            if let Err(err) = writer.finalize() {
+                warn!(error = %err, "échec de la finalisation du WAV de session");
+            }
+        }
         // `capture` est droppée ici : le flux cpal se ferme explicitement à la
         // fin de ce thread, jamais avant.
     });
 
     // Attend la confirmation d'ouverture du flux (résolue en quelques
     // millisecondes) pour pouvoir renvoyer une erreur synchrone si le micro
-    // est indisponible, plutôt que de rendre la main sur une session morte.
+    // (ou le WAV de session) est indisponible, plutôt que de rendre la main
+    // sur une session morte.
     match ready_rx.recv() {
         Ok(Ok(())) => {}
         Ok(Err(err)) => return Err(err.into()),
@@ -133,13 +185,21 @@ pub fn start(config: &Config, deps: SessionDeps) -> DaemonResult<SessionHandle> 
         }
     }
 
+    let meta = SessionMeta {
+        id: session_id,
+        created_at,
+        started_at: Instant::now(),
+        engine_name: deps.engine.name().to_string(),
+        audio_rel_path,
+    };
+
     spawn_segmenting_task(
         config.audio.vad.clone(),
         frame_rx,
         segment_tx,
         deps.event_tx.clone(),
     );
-    spawn_transcription_worker(config.language.clone(), segment_rx, deps);
+    spawn_transcription_worker(config.language.clone(), segment_rx, deps, meta);
 
     Ok(SessionHandle { should_stop })
 }
@@ -178,15 +238,9 @@ fn spawn_transcription_worker(
     language: String,
     mut segment_rx: mpsc::Receiver<Vec<Frame>>,
     deps: SessionDeps,
+    meta: SessionMeta,
 ) {
     tokio::spawn(async move {
-        let SessionDeps {
-            engine,
-            post_processor,
-            clipboard,
-            event_tx,
-            state,
-        } = deps;
         let post_context = PostContext {
             language: language.clone(),
         };
@@ -194,21 +248,74 @@ fn spawn_transcription_worker(
 
         while let Some(segment_frames) = segment_rx.recv().await {
             let pcm = flatten(&segment_frames);
-            match engine.transcribe(&pcm, &language).await {
+            match deps.engine.transcribe(&pcm, &language).await {
                 // Segment de silence pur : rien à ajouter.
                 Ok(text) if text.is_empty() => {}
                 Ok(text) => {
-                    let processed = post_processor
+                    let processed = deps
+                        .post_processor
                         .process(text, Stage::Segment, &post_context)
                         .await;
                     if !full_text.is_empty() {
                         full_text.push(' ');
                     }
                     full_text.push_str(&processed);
-                    let _ = event_tx.send(Event::SegmentTranscribed { text: processed });
+                    let _ = deps
+                        .event_tx
+                        .send(Event::SegmentTranscribed { text: processed });
                 }
                 Err(err) => {
                     warn!(error = %err, "échec de transcription d'un segment");
+                    let _ = deps.event_tx.send(Event::Error {
+                        message: err.to_string(),
+                    });
+                }
+            }
+        }
+
+        finalize_session(full_text, post_context, deps, meta).await;
+    });
+}
+
+async fn finalize_session(
+    full_text: String,
+    post_context: PostContext,
+    deps: SessionDeps,
+    meta: SessionMeta,
+) {
+    let SessionDeps {
+        post_processor,
+        clipboard,
+        store,
+        event_tx,
+        state,
+        ..
+    } = deps;
+
+    let final_text = post_processor
+        .process(full_text, Stage::Final, &post_context)
+        .await;
+
+    if final_text.is_empty() {
+        // Rien n'a été transcrit (session vide ou aussitôt annulée) : pas
+        // d'entrée d'historique, et on supprime le WAV déjà écrit pour ne
+        // laisser aucun fichier orphelin.
+        if let Some(rel_path) = &meta.audio_rel_path {
+            let full_path = store.recordings_dir().join(rel_path);
+            if let Err(err) = tokio::fs::remove_file(&full_path).await {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    warn!(error = %err, "échec de la suppression du WAV d'une session vide");
+                }
+            }
+        }
+    } else {
+        if let Some(clipboard) = &clipboard {
+            match clipboard.set_text(final_text.clone()).await {
+                Ok(()) => {
+                    let _ = event_tx.send(Event::TextCopied);
+                }
+                Err(err) => {
+                    error!(error = %err, "échec de la copie presse-papier");
                     let _ = event_tx.send(Event::Error {
                         message: err.to_string(),
                     });
@@ -216,41 +323,20 @@ fn spawn_transcription_worker(
             }
         }
 
-        finalize_session(
-            full_text,
-            &post_context,
-            post_processor,
-            clipboard,
-            &event_tx,
-            &state,
-        )
-        .await;
-    });
-}
-
-async fn finalize_session(
-    full_text: String,
-    post_context: &PostContext,
-    post_processor: Arc<dyn PostProcessor>,
-    clipboard: Option<ClipboardHandle>,
-    event_tx: &broadcast::Sender<Event>,
-    state: &Arc<Mutex<DaemonState>>,
-) {
-    let final_text = post_processor
-        .process(full_text, Stage::Final, post_context)
-        .await;
-
-    if let (Some(clipboard), false) = (&clipboard, final_text.is_empty()) {
-        match clipboard.set_text(final_text.clone()).await {
-            Ok(()) => {
-                let _ = event_tx.send(Event::TextCopied);
-            }
-            Err(err) => {
-                error!(error = %err, "échec de la copie presse-papier");
-                let _ = event_tx.send(Event::Error {
-                    message: err.to_string(),
-                });
-            }
+        let record = NewSession {
+            id: meta.id,
+            created_at: meta.created_at,
+            text: final_text.clone(),
+            duration_ms: meta.started_at.elapsed().as_millis() as i64,
+            engine: meta.engine_name,
+            language: post_context.language.clone(),
+            audio_path: meta.audio_rel_path,
+        };
+        if let Err(err) = store.insert_session(record).await {
+            error!(error = %err, "échec de l'enregistrement de la session en historique");
+            let _ = event_tx.send(Event::Error {
+                message: err.to_string(),
+            });
         }
     }
 

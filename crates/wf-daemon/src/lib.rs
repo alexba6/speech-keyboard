@@ -3,9 +3,8 @@
 //! transcription, post-traitement, bus d'événements, sortie texte,
 //! persistance.
 //!
-//! Le pipeline complet tourne : capture → segmentation → transcription au fil
-//! de l'eau → post-traitement → presse-papier. La persistance et la barre
-//! flottante restent à venir.
+//! Chaque session non vide est enregistrée en historique SQLite, avec son WAV
+//! si la conservation audio est activée. La barre flottante reste à venir.
 
 mod clipboard;
 mod error;
@@ -33,6 +32,7 @@ struct Shared {
     engine: Arc<dyn SttEngine>,
     post_processor: Arc<dyn PostProcessor>,
     clipboard: Option<ClipboardHandle>,
+    store: wf_store::Store,
     event_tx: broadcast::Sender<Event>,
 }
 
@@ -60,6 +60,8 @@ pub async fn run() -> DaemonResult<()> {
         None
     };
 
+    let store = wf_store::Store::open(&wf_core::paths::database_file()?, wf_core::paths::recordings_dir()?)?;
+
     let (event_tx, _) = broadcast::channel(64);
 
     let shared = Arc::new(Shared {
@@ -69,6 +71,7 @@ pub async fn run() -> DaemonResult<()> {
         engine,
         post_processor,
         clipboard,
+        store,
         event_tx,
     });
 
@@ -127,6 +130,7 @@ async fn start_session(shared: &Arc<Shared>) -> Response {
         engine: Arc::clone(&shared.engine),
         post_processor: Arc::clone(&shared.post_processor),
         clipboard: shared.clipboard.clone(),
+        store: shared.store.clone(),
         event_tx: shared.event_tx.clone(),
         state: Arc::clone(&shared.state),
     };
