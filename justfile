@@ -36,3 +36,23 @@ toggle:
 # Vérifie que tout le workspace compile.
 check:
     cargo check --workspace --all-targets
+
+# Construit les paquets distribuables (.deb et AppImage) dans
+# target/release/bundle/. `wf-cli` est construit d'abord : le raccourci
+# clavier GNOME l'exécute, et `tauri build` ne construit que l'application —
+# il est récupéré dans le .deb via `bundle.linux.deb.files`.
+package:
+    cargo build --release -p wf-cli
+    cd apps/wf-app && pnpm install && pnpm tauri build --bundles deb,appimage
+    @echo
+    @echo "Paquets produits :"
+    @ls -1 target/release/bundle/deb/*.deb target/release/bundle/appimage/*.AppImage 2>/dev/null
+
+# Installe le service utilisateur systemd qui lance l'application à l'ouverture de
+# session (voir packaging/README.md). À faire après avoir installé le .deb.
+install-service:
+    mkdir -p ~/.config/systemd/user
+    cp packaging/speech-keyboard.service ~/.config/systemd/user/
+    systemctl --user daemon-reload
+    systemctl --user enable --now speech-keyboard.service
+    @echo "Service activé. Journal : journalctl --user -u speech-keyboard -f"

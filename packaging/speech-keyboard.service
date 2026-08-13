@@ -1,0 +1,34 @@
+# Service utilisateur (jamais système) : l'application a besoin de la session graphique
+# de l'utilisateur — serveur d'affichage pour la barre flottante, bus D-Bus
+# pour la pastille de zone de notification et pour le trousseau où est rangée
+# la clé API. Un service système n'y aurait pas accès.
+#
+# Installation : voir packaging/README.md
+
+[Unit]
+Description=Speech Keyboard — dictée vocale
+Documentation=https://github.com/alexba6/speech-keyboard
+
+# `graphical-session.target` plutôt que `default.target` : garantit que
+# DISPLAY/WAYLAND_DISPLAY et le bus de session existent au démarrage. Sans
+# ça, l'application démarre trop tôt, échoue à créer sa fenêtre et son icône,
+# et redémarre en boucle.
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/speech-keyboard
+
+# Le socket IPC vit dans XDG_RUNTIME_DIR et le daemon refuse de voler celui
+# d'une instance vivante : en cas de redémarrage, laisser le temps à
+# l'ancienne instance de libérer ses ressources.
+Restart=on-failure
+RestartSec=3
+
+# Journal consultable avec : journalctl --user -u speech-keyboard -f
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=graphical-session.target
