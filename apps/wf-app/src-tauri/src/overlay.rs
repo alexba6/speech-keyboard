@@ -16,13 +16,13 @@ use wf_core::config::{Config, OverlayAnchor};
 pub const WINDOW_WIDTH: f64 = 340.0;
 pub const WINDOW_HEIGHT: f64 = 64.0;
 
-/// Taille du bouton d'enregistrement, en pixels — **doit rester synchronisée
-/// avec `--record-button-size` implicite dans `src/App.css`** (`.record-button`
-/// largeur/hauteur). C'est la seule zone cliquable de la fenêtre (XShape,
-/// voir `apply_linux_window_type_hint`) : elle reste à position fixe (bord
-/// gauche ou droit, centrée verticalement) quel que soit l'état, pour que la
-/// région d'entrée n'ait jamais besoin d'être recalculée en cours de session.
-pub const BUTTON_SIZE: f64 = 26.0;
+/// Taille du bouton micro, en pixels — **doit rester synchronisée avec la
+/// largeur/hauteur de `.record-button` dans `src/App.css`**. C'est la seule
+/// zone cliquable de la fenêtre (XShape, voir
+/// `apply_linux_window_type_hint`) : elle reste à position fixe (bord gauche
+/// ou droit, centrée verticalement) quel que soit l'état, pour que la région
+/// d'entrée n'ait jamais besoin d'être recalculée en cours de session.
+pub const BUTTON_SIZE: f64 = 34.0;
 
 pub fn create_overlay_window(app: &tauri::AppHandle, config: &Config) -> tauri::Result<WebviewWindow> {
     let (x, y) = anchored_position(app, config)?;

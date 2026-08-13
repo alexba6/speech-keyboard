@@ -2,20 +2,35 @@
    déjà positionnée au bon coin de l'écran. Tout le placement ci-dessous se
    fait donc en coordonnées locales à la fenêtre.
 
-   Le bouton d'enregistrement (`.record-button`) reste à une position FIXE
-   (bord gauche/droit, centré verticalement) quel que soit l'état : c'est ce
-   qui permet à la région XShape cliquable côté Rust d'être un simple
-   rectangle constant, jamais recalculé. Seule la pastille décorative
-   (`.bar-shell`, jamais cliquable : `pointer-events: none`) grandit et
-   rétrécit à côté de lui. */
+   Le bouton micro (`.record-button`) reste à une position FIXE (bord
+   gauche/droit, centré verticalement) quel que soit l'état : c'est ce qui
+   permet à la région XShape cliquable côté Rust d'être un simple rectangle
+   constant, jamais recalculé. Seul le vumètre (`.wave-shell`, jamais
+   cliquable : `pointer-events: none`) s'ouvre et se referme à côté de lui.
+
+   Aucun texte transcrit n'est affiché ici : il part au presse-papier, et la
+   fenêtre d'historique le montre en entier. La barre ne dit que trois
+   choses — ça écoute, ça travaille, c'est copié. */
 
 :root {
   color-scheme: light dark;
+  --paper: #ede9e0;
+  --ink: #17211f;
+  --live: #c2402b;
+  --frozen: #7e8886;
+  /* Vert de confirmation et orange de traitement, identiques aux pastilles
+     de la zone de notification (green-500 / amber-500, cf.
+     icons/generate-tray-icons.py) : le bouton et la pastille racontent la
+     même chose avec le même code couleur. */
+  --ok: #22c55e;
+  --busy: #f59e0b;
+  /* Fond de la pilule : sombre et translucide, pour que le vumètre garde
+     son contraste au-dessus de n'importe quel bureau (clair, sombre ou
+     photo) — la fenêtre est transparente, on ne maîtrise pas ce qu'il y a
+     derrière. */
+  --pill: rgba(23, 33, 31, 0.92);
   font-family:
-    "Inter",
-    system-ui,
-    -apple-system,
-    sans-serif;
+    ui-monospace, "SFMono-Regular", "IBM Plex Mono", Menlo, Consolas, monospace;
 }
 
 html,
@@ -34,24 +49,40 @@ body,
   pointer-events: none;
 }
 
+/* ---------- bouton micro ---------- */
+
 .record-button {
   position: absolute;
   top: 50%;
   transform: translateY(-50%);
-  width: 26px;
-  height: 26px;
+  /* 34px : une icône micro sous ~30px devient illisible. Doit rester
+     synchronisé avec `BUTTON_SIZE` dans src-tauri/src/overlay.rs, qui en
+     dérive la région cliquable. */
+  width: 34px;
+  height: 34px;
   padding: 0;
   border: none;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(20, 20, 24, 0.82);
+  background: var(--ink);
   box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.12),
-    0 2px 8px rgba(0, 0, 0, 0.35);
+    0 0 0 1px rgba(237, 233, 224, 0.14),
+    0 3px 10px rgba(0, 0, 0, 0.4);
   cursor: pointer;
   pointer-events: auto;
+  transition:
+    background-color 220ms ease,
+    transform 120ms ease;
+}
+
+.record-button:hover {
+  transform: translateY(-50%) scale(1.06);
+}
+
+.record-button:active {
+  transform: translateY(-50%) scale(0.94);
 }
 
 .record-button.side-right {
@@ -62,89 +93,184 @@ body,
   left: 0;
 }
 
-.dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: #9ca3af;
-  transition: background-color 180ms ease;
+.record-button.ui-recording {
+  background: var(--live);
 }
 
-.state-recording .dot {
-  background: #ef4444;
+/* Orange pendant la transcription, comme la pastille de la zone de
+   notification au même instant. */
+.record-button.ui-transcribing {
+  background: var(--busy);
 }
 
-.state-transcribing .dot {
-  background: #f59e0b;
-}
-
-.bar-shell {
+.record-button svg {
   position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  height: 48px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  border-radius: 999px 0 0 999px;
-  background: rgba(20, 20, 24, 0.82);
-  color: #f4f4f5;
-  overflow: hidden;
-  pointer-events: none;
+  width: 60%;
+  height: 60%;
+  fill: none;
+  stroke: var(--paper);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
   transition:
-    width 180ms ease,
-    padding 180ms ease,
-    opacity 180ms ease;
+    opacity 180ms ease,
+    transform 180ms ease;
 }
 
-.bar-shell.side-right {
-  right: 26px;
-  border-radius: 999px 0 0 999px;
+/* La capsule du micro se remplit pendant l'enregistrement : l'état actif se
+   lit à l'icône elle-même, pas seulement à la couleur du bouton. */
+.mic-body {
+  transition: fill 220ms ease;
 }
 
-.bar-shell.side-left {
-  left: 26px;
-  border-radius: 0 999px 999px 0;
-  flex-direction: row-reverse;
+.record-button.ui-recording .mic-body {
+  fill: var(--paper);
 }
 
-.bar-shell.idle {
-  width: 0;
-  padding: 0;
+/* Pointillé exprimé sur la longueur normalisée du tracé (`pathLength={1}`
+   côté App.tsx) : le trait est intégralement masqué au repos, et
+   intégralement tracé à l'arrivée. */
+.check-icon {
+  opacity: 0;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+}
+
+/* ---------- arc de chargement (transcription) ---------- */
+
+/* Occupe tout le bouton, contrairement aux icônes (60%) : l'arc tourne au
+   ras du bord, autour du micro. Sélecteur plus spécifique que
+   `.record-button svg` pour reprendre la main sur la taille. */
+.record-button .spinner {
+  width: 100%;
+  height: 100%;
   opacity: 0;
 }
 
-.bar-shell.active {
-  width: 280px;
-  padding: 0 16px;
+.record-button .spinner circle {
+  /* Un quart de cercle visible : assez long pour se voir tourner, assez
+     court pour qu'on lise le mouvement plutôt qu'un anneau plein. */
+  stroke-dasharray: 0.25 0.75;
+  stroke-width: 2;
+}
+
+.record-button.ui-transcribing .spinner {
+  opacity: 0.95;
+  animation: spin 900ms linear infinite;
+}
+
+/* Le micro s'efface derrière l'arc sans disparaître : on doit toujours voir
+   sur quoi on cliquerait. */
+.record-button.ui-transcribing .mic-icon {
+  opacity: 0.4;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+/* L'arc reste le seul indice que le moteur travaille : plutôt que de le
+   figer, on le ralentit nettement pour qui demande moins d'animation. */
+@media (prefers-reduced-motion: reduce) {
+  .record-button.ui-transcribing .spinner {
+    animation-duration: 2.6s;
+  }
+}
+
+.record-button.ui-pasted .mic-icon {
+  opacity: 0;
+  transform: scale(0.7);
+}
+
+.record-button.ui-pasted .check-icon {
+  opacity: 1;
+  animation: draw-check 350ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+
+@keyframes draw-check {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* Le bouton vire au vert le temps de la confirmation, comme la pastille de
+   la zone de notification au repos : même code couleur pour « c'est bon,
+   c'est copié », d'un bout à l'autre de l'interface. */
+.record-button.ui-pasted {
+  background: var(--ok);
+}
+
+/* ---------- vumètre défilant ---------- */
+
+.wave-shell {
+  position: absolute;
+  top: 50%;
+  transform: translate(20px, -50%);
+  height: 34px;
+  display: flex;
+  align-items: center;
+  background: var(--pill);
+  overflow: hidden;
+  pointer-events: none;
+  width: 0;
+  padding: 0;
+  opacity: 0;
+  transition:
+    width 260ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    padding 260ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 200ms ease;
+}
+
+.wave-shell.side-right {
+  right: 34px;
+  border-radius: 999px 0 0 999px;
+}
+
+.wave-shell.side-left {
+  left: 34px;
+  border-radius: 0 999px 999px 0;
+}
+
+/* Ouverte pendant la capture ET la transcription : l'onde figée montre le
+   son déjà capturé pendant que le moteur travaille. Refermée au repos, et
+   sur la confirmation de copie (seule la coche subsiste). */
+.wave-shell.ui-recording,
+.wave-shell.ui-transcribing {
+  width: 290px;
+  padding: 0 14px;
   opacity: 1;
 }
 
-.meter {
-  flex: none;
-  width: 4px;
-  height: 24px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.15);
+.wave {
   display: flex;
-  align-items: flex-end;
-  overflow: hidden;
-}
-
-.meter-fill {
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
   width: 100%;
-  height: 100%;
-  background: #22c55e;
-  transform-origin: bottom;
-  transform: scaleY(0);
-  transition: transform 60ms linear;
+  /* 28px dans une pilule de 34 : on garde 3px de respiration en haut et en
+     bas, le reste est débattement utile pour l'onde. */
+  height: 28px;
 }
 
-.text {
-  flex: 1 1 auto;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 14px;
+/* Barres centrées sur la ligne médiane (`transform-origin` par défaut au
+   centre) : elles poussent symétriquement de part et d'autre, la forme d'un
+   mémo vocal. La plus récente est celle de droite, contre le micro. */
+.wave-bar {
+  flex: none;
+  width: 3px;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--live);
+  transform: scaleY(0.08);
+  transition:
+    transform 130ms linear,
+    background-color 300ms ease,
+    opacity 300ms ease;
+}
+
+.wave-shell.ui-transcribing .wave-bar {
+  background: var(--frozen);
+  opacity: 0.75;
 }

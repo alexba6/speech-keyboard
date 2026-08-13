@@ -8,6 +8,7 @@ pub mod events;
 pub mod keyring;
 pub mod logging;
 pub mod paths;
+pub mod shortcut;
 
 pub use config::Config;
 pub use error::{WfError, WfResult};

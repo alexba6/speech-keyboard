@@ -225,6 +225,15 @@ fn spawn_segmenting_task(
                 }
             }
         }
+        // Le flux s'arrête ici (fin de session) alors qu'un segment peut
+        // être encore ouvert — typiquement un arrêt manuel pendant que
+        // l'utilisateur parle encore, avant les `silence_ms` de silence qui
+        // referment normalement un segment. Sans ce flush, ces derniers mots
+        // seraient perdus silencieusement (jamais transcrits, jamais
+        // signalés).
+        if let Some(segment) = segmenter.flush() {
+            let _ = segment_tx.send(segment).await;
+        }
         tracing::debug!(
             received,
             "tâche de segmentation terminée (canal de trames fermé)"
@@ -343,6 +352,14 @@ async fn finalize_session(
     let _ = event_tx.send(Event::SessionEnded { text: final_text });
 
     *state.lock().await = DaemonState::Idle;
+    // Le retour au repos est le seul changement d'état que le daemon opère
+    // de lui-même (les deux autres suivent une requête Start/Stop, qui
+    // annonce déjà son résultat). Sans cette diffusion, tout ce qui reflète
+    // l'état — icône de zone de notification, barre flottante — resterait
+    // figé sur « transcription » jusqu'à la session suivante.
+    let _ = event_tx.send(Event::StateChanged {
+        state: DaemonState::Idle,
+    });
     info!("session terminée");
 }
 

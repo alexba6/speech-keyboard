@@ -88,6 +88,21 @@ impl<V: Vad> Segmenter<V> {
         self.close_if_needed()
     }
 
+    /// Referme de force le segment en cours, s'il y en a un, sans attendre
+    /// `silence_ms` ni `max_segment_ms` — à appeler quand le flux de trames
+    /// se termine (ex. arrêt manuel de la session pendant que l'utilisateur
+    /// parle encore). Sans cet appel, tout segment en cours au moment de la
+    /// fermeture du flux serait perdu silencieusement : ni transcrit, ni
+    /// signalé, car `push_frame` ne le referme normalement que sur un
+    /// silence de fin suffisant.
+    pub fn flush(&mut self) -> Option<Vec<Frame>> {
+        let State::Speaking { frames, .. } = std::mem::replace(&mut self.state, State::Idle)
+        else {
+            return None;
+        };
+        (frames.len() >= self.min_segment_frames).then_some(frames)
+    }
+
     fn close_if_needed(&mut self) -> Option<Vec<Frame>> {
         let should_close = match &self.state {
             State::Speaking {
@@ -261,6 +276,48 @@ mod tests {
                 "trou détecté entre deux segments : {previous_last} puis {next_first}"
             );
         }
+    }
+
+    #[test]
+    fn flush_closes_a_segment_still_open_when_the_stream_ends() {
+        // Silence bref, parole ininterrompue jusqu'à la fin du flux (arrêt
+        // manuel avant les silence_ms qui referment normalement).
+        let config = vad_config(0, 700, 20_000, 250);
+        let script = std::iter::repeat_n(true, 10).collect::<Vec<_>>(); // ~300 ms, jamais de silence
+
+        let mut segmenter = Segmenter::new(ScriptedVad::new(script.clone()), &config);
+        for _ in 0..script.len() {
+            assert!(segmenter.push_frame(silent_frame()).is_none());
+        }
+
+        let segment = segmenter.flush();
+        assert_eq!(segment.map(|s| s.len()), Some(10));
+        // Le flush ne laisse rien à refermer une deuxième fois.
+        assert!(segmenter.flush().is_none());
+    }
+
+    #[test]
+    fn flush_rejects_a_pending_segment_shorter_than_minimum() {
+        let config = vad_config(0, 700, 20_000, 1_000); // min 1000 ms ≈ 34 trames
+        let script = vec![true; 5]; // bien en dessous du minimum
+
+        let mut segmenter = Segmenter::new(ScriptedVad::new(script.clone()), &config);
+        for _ in 0..script.len() {
+            segmenter.push_frame(silent_frame());
+        }
+
+        assert!(segmenter.flush().is_none());
+    }
+
+    #[test]
+    fn flush_on_idle_state_is_a_no_op() {
+        let config = vad_config(300, 700, 20_000, 250);
+        let mut segmenter = Segmenter::new(ScriptedVad::new(vec![false; 3]), &config);
+        for _ in 0..3 {
+            segmenter.push_frame(silent_frame());
+        }
+
+        assert!(segmenter.flush().is_none());
     }
 
     #[test]

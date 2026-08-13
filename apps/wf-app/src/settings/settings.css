@@ -1,0 +1,978 @@
+/* Fenêtre de réglages et d'historique.
+
+   Thème sombre unique (pas de bascule clair/sombre) : cette fenêtre partage
+   la palette de la barre flottante — même encre, mêmes accents rouge /
+   orange / vert que la pastille de la zone de notification, de sorte qu'un
+   état ait la même couleur partout dans l'application.
+
+   Aucun contrôle natif n'est laissé tel quel : les `select`, cases à cocher
+   et boutons du moteur de rendu portent le style GTK du système, qui jure
+   avec le reste. Ils sont tous redessinés ici (`appearance: none`), et les
+   dialogues natifs (`window.confirm`) sont remplacés par la modale de
+   `ui.tsx`. */
+
+:root {
+  color-scheme: dark;
+
+  /* Échelle sombre dérivée de l'encre de la barre flottante (#17211f). */
+  --bg: #11191a;
+  --surface: #182223;
+  --surface-2: #1f2a2b;
+  --surface-3: #263233;
+  --border: rgba(232, 234, 230, 0.09);
+  --border-strong: rgba(232, 234, 230, 0.16);
+  --text: #e8eae6;
+  --text-mute: #8b9793;
+  --text-dim: #657270;
+
+  /* Accents communs avec l'overlay et les pastilles de la zone de
+     notification (cf. src/App.css et icons/generate-tray-icons.py). */
+  --live: #c2402b;
+  --live-text: #e8674f;
+  --busy: #f59e0b;
+  --ok: #22c55e;
+
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", "IBM Plex Mono", Menlo, Consolas, monospace;
+  --radius: 10px;
+
+  font-family: var(--sans);
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app {
+  display: flex;
+  height: 100vh;
+  min-height: 0;
+}
+
+/* ---------- barre latérale ---------- */
+
+.side {
+  flex: none;
+  width: 186px;
+  background: #0e1516;
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  padding: 16px 10px 12px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 8px 16px;
+}
+
+.brand-mark {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--ok);
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.brand-mark svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: #0e1516;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.brand-name {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.brand-version {
+  font-size: 10.5px;
+  color: var(--text-dim);
+  font-family: var(--mono);
+}
+
+.nav-label {
+  font-size: 9.5px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  padding: 12px 8px 6px;
+}
+
+.nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nav button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  background: transparent;
+  color: var(--text-mute);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
+}
+
+.nav button:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.nav button.active {
+  background: var(--surface-3);
+  color: var(--text);
+  font-weight: 500;
+}
+
+.nav svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.side-foot {
+  margin-top: auto;
+  padding: 10px 9px 0;
+  border-top: 1px solid var(--border);
+}
+
+.state-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-mute);
+}
+
+.state-pill {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+  flex: none;
+  transition: background 200ms ease;
+}
+
+.state-pill.recording {
+  background: var(--live);
+}
+
+.state-pill.transcribing {
+  background: var(--busy);
+}
+
+/* ---------- zone de contenu ---------- */
+
+.main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.head {
+  flex: none;
+  padding: 20px 24px 14px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.head h1 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.head p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--text-mute);
+  line-height: 1.5;
+}
+
+/* Témoin d'enregistrement automatique : apparaît à chaque sauvegarde puis
+   s'efface. Remplace le bouton « Enregistrer » et ses messages d'état. */
+.saved {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 11.5px;
+  font-family: var(--mono);
+  color: var(--ok);
+  opacity: 0;
+  transform: translateY(2px);
+  transition:
+    opacity 250ms ease,
+    transform 250ms ease;
+}
+
+.saved.visible {
+  opacity: 1;
+  transform: none;
+}
+
+.saved.saving {
+  color: var(--text-dim);
+}
+
+.saved svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px 24px 28px;
+}
+
+.scroll::-webkit-scrollbar {
+  width: 10px;
+}
+
+.scroll::-webkit-scrollbar-thumb {
+  background: var(--surface-3);
+  border-radius: 99px;
+  border: 3px solid var(--bg);
+}
+
+.pane {
+  animation: pane-in 180ms ease;
+}
+
+@keyframes pane-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ---------- cartes et lignes de réglage ---------- */
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  margin-bottom: 16px;
+}
+
+.card-head {
+  padding: 13px 16px 11px;
+  border-bottom: 1px solid var(--border);
+}
+
+.card-head h2 {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.card-head p {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  line-height: 1.5;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 13px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.card-head + .row,
+.row:first-child {
+  border-top: 0;
+}
+
+.row-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.row-label {
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+/* Chaque réglage porte son explication : c'est ce qui distingue une fenêtre
+   conçue d'un simple formulaire, et ça évite d'avoir à deviner l'effet d'une
+   option avant de la changer. */
+.row-hint {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  margin-top: 3px;
+  line-height: 1.5;
+}
+
+.row-control {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.row.disabled .row-text {
+  opacity: 0.45;
+}
+
+.unit {
+  font-size: 10.5px;
+  color: var(--text-dim);
+  font-family: var(--mono);
+}
+
+/* ---------- contrôles ---------- */
+
+.switch {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  flex: none;
+  border: 0;
+  padding: 0;
+  border-radius: 99px;
+  background: var(--surface-3);
+  cursor: pointer;
+  transition: background 200ms ease;
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #96a09d;
+  transition:
+    transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background 200ms ease;
+}
+
+.switch[aria-checked="true"] {
+  background: color-mix(in srgb, var(--ok) 32%, transparent);
+}
+
+.switch[aria-checked="true"]::after {
+  transform: translateX(16px);
+  background: var(--ok);
+}
+
+.switch:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+select,
+input[type="text"],
+input[type="password"],
+input[type="number"] {
+  appearance: none;
+  -webkit-appearance: none;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  padding: 7px 11px;
+  font: inherit;
+  font-size: 12.5px;
+  transition:
+    border-color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+select {
+  padding-right: 28px;
+  cursor: pointer;
+  /* Chevron dessiné plutôt que la flèche native, qui trahit le moteur de
+     rendu du système. */
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%238B9793' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 12px;
+}
+
+/* Le menu déroulant lui-même reste rendu par le système : sans couleur de
+   fond explicite sur les options, il s'affiche en clair sur clair. */
+select option {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+input:focus-visible,
+select:focus-visible,
+button:focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--ok) 55%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent);
+}
+
+.mono {
+  font-family: var(--mono);
+}
+
+.w-sm {
+  width: 96px;
+}
+
+.w-md {
+  width: 168px;
+}
+
+.w-lg {
+  width: 230px;
+}
+
+.btn {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  padding: 7px 13px;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+
+.btn.primary {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: #0b1410;
+  font-weight: 600;
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: #2ad169;
+}
+
+.btn.danger {
+  color: var(--live-text);
+  border-color: color-mix(in srgb, var(--live) 45%, transparent);
+  background: transparent;
+}
+
+.btn.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--live) 14%, transparent);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 99px;
+  font-size: 10.5px;
+  font-family: var(--mono);
+  letter-spacing: 0.03em;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.badge.ok {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+  border-color: color-mix(in srgb, var(--ok) 28%, transparent);
+}
+
+.badge.warn {
+  color: var(--busy);
+  background: color-mix(in srgb, var(--busy) 12%, transparent);
+  border-color: color-mix(in srgb, var(--busy) 28%, transparent);
+}
+
+.badge.neutral {
+  color: var(--text-dim);
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+
+.segmented {
+  display: inline-flex;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.segmented button {
+  border: 0;
+  background: transparent;
+  color: var(--text-mute);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12.5px;
+  padding: 6px 14px;
+  border-radius: 6px;
+  transition:
+    background 150ms ease,
+    color 150ms ease;
+}
+
+.segmented button.on {
+  background: var(--surface-3);
+  color: var(--text);
+  font-weight: 500;
+}
+
+/* ---------- zone dangereuse ---------- */
+
+.card.danger {
+  border-color: color-mix(in srgb, var(--live) 34%, transparent);
+}
+
+.card.danger .card-head {
+  border-bottom-color: color-mix(in srgb, var(--live) 22%, transparent);
+  background: color-mix(in srgb, var(--live) 7%, transparent);
+}
+
+.card.danger .card-head h2 {
+  color: var(--live-text);
+}
+
+/* ---------- historique ---------- */
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0 12px;
+}
+
+.search svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  fill: none;
+  stroke: var(--text-dim);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+}
+
+.search input {
+  flex: 1;
+  background: transparent;
+  border: 0;
+  padding: 10px 0;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.search input:focus {
+  outline: none;
+}
+
+.search-count {
+  font-size: 11px;
+  color: var(--text-dim);
+  font-family: var(--mono);
+  flex: none;
+}
+
+.entry {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 13px 15px;
+  margin-bottom: 9px;
+  transition: border-color 150ms ease;
+}
+
+.entry:hover {
+  border-color: var(--border-strong);
+}
+
+.entry-top {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 7px;
+}
+
+.entry-when {
+  font-size: 11.5px;
+  color: var(--text-mute);
+}
+
+.entry-sep {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.entry-meta {
+  font-size: 10.5px;
+  color: var(--text-dim);
+  font-family: var(--mono);
+}
+
+/* Actions révélées au survol : la liste reste calme tant qu'on la parcourt,
+   sans perdre les actions au fond d'un menu. */
+.entry-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 5px;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.entry:hover .entry-actions,
+.entry:focus-within .entry-actions {
+  opacity: 1;
+}
+
+.icon-btn {
+  width: 26px;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  color: var(--text-mute);
+  transition:
+    background 140ms ease,
+    color 140ms ease;
+}
+
+.icon-btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.icon-btn.danger:hover {
+  color: var(--live-text);
+}
+
+.icon-btn svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.entry-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #d3d8d4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- lecteur audio ---------- */
+
+.player {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 11px;
+}
+
+.play-btn {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 140ms ease;
+}
+
+.play-btn:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+
+.play-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.play-btn svg {
+  width: 11px;
+  height: 11px;
+  fill: currentColor;
+  stroke: none;
+}
+
+.track {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 20px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.track span {
+  flex: 1;
+  background: var(--surface-3);
+  border-radius: 99px;
+  height: 100%;
+  transform: scaleY(0.25);
+  transition:
+    background 120ms ease,
+    transform 120ms ease;
+}
+
+.track span.played {
+  background: color-mix(in srgb, var(--ok) 55%, transparent);
+}
+
+.track-time {
+  font-size: 10.5px;
+  color: var(--text-dim);
+  font-family: var(--mono);
+  flex: none;
+}
+
+/* ---------- modale ---------- */
+
+.veil {
+  position: fixed;
+  inset: 0;
+  background: rgba(6, 10, 10, 0.66);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 20;
+  animation: veil-in 180ms ease;
+}
+
+@keyframes veil-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.modal {
+  width: 390px;
+  max-width: calc(100vw - 48px);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 20px;
+  box-shadow: 0 24px 50px -20px rgba(0, 0, 0, 0.9);
+  animation: modal-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes modal-in {
+  from {
+    transform: scale(0.96);
+  }
+  to {
+    transform: none;
+  }
+}
+
+.modal h3 {
+  margin: 0 0 8px;
+  font-size: 14.5px;
+}
+
+.modal p {
+  margin: 0 0 18px;
+  font-size: 12.5px;
+  color: var(--text-mute);
+  line-height: 1.6;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* ---------- toast ---------- */
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  background: var(--surface-3);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  padding: 10px 14px;
+  font-size: 12.5px;
+  box-shadow: 0 14px 30px -12px rgba(0, 0, 0, 0.8);
+  z-index: 30;
+  animation: toast-in 200ms ease;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%);
+  }
+}
+
+.toast svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  fill: none;
+  stroke: var(--ok);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.toast.error svg {
+  stroke: var(--live-text);
+}
+
+/* ---------- états de chargement et d'erreur ---------- */
+
+.placeholder {
+  color: var(--text-mute);
+  font-size: 13px;
+  padding: 8px 0;
+}
+
+.error-box {
+  border: 1px solid color-mix(in srgb, var(--live) 40%, transparent);
+  background: color-mix(in srgb, var(--live) 8%, transparent);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.error-box strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--live-text);
+}
+
+/* Squelettes de chargement plutôt qu'un « Chargement… » nu : la fenêtre
+   garde sa forme pendant que les données arrivent. */
+.skeleton {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  height: 74px;
+  margin-bottom: 9px;
+  position: relative;
+  overflow: hidden;
+}
+
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.04), transparent);
+  animation: shimmer 1.4s infinite;
+}
+
+@keyframes shimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
