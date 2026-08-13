@@ -1,0 +1,37 @@
+[package]
+name = "wf-app"
+version.workspace = true
+description = "Barre flottante et réglages (Tauri v2), daemon embarqué"
+authors = ["Alexis Baylet"]
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "wf_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wf-core = { workspace = true }
+wf-ipc = { workspace = true }
+wf-daemon = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+# Accès direct GTK/GDK pour les ajustements de fenêtre que l'API Tauri n'expose
+# pas : type de fenêtre (évite le bandeau de titre que Mutter ajoute malgré
+# `decorations(false)`), et plus tard XShape pour le click-through partiel.
+# Version alignée sur celle utilisée en interne par `tauri`/`wry` (voir
+# Cargo.lock) pour que `gtk::ApplicationWindow` renvoyé par
+# `WebviewWindow::gtk_window()` soit le même type.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+gdk = "0.18"
+cairo-rs = "0.18"
+

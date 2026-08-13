@@ -1,0 +1,150 @@
+/* La fenêtre native reste à taille fixe (voir src-tauri/src/overlay.rs) et
+   déjà positionnée au bon coin de l'écran. Tout le placement ci-dessous se
+   fait donc en coordonnées locales à la fenêtre.
+
+   Le bouton d'enregistrement (`.record-button`) reste à une position FIXE
+   (bord gauche/droit, centré verticalement) quel que soit l'état : c'est ce
+   qui permet à la région XShape cliquable côté Rust d'être un simple
+   rectangle constant, jamais recalculé. Seule la pastille décorative
+   (`.bar-shell`, jamais cliquable : `pointer-events: none`) grandit et
+   rétrécit à côté de lui. */
+
+:root {
+  color-scheme: light dark;
+  font-family:
+    "Inter",
+    system-ui,
+    -apple-system,
+    sans-serif;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+}
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+
+.record-button {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(20, 20, 24, 0.82);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.12),
+    0 2px 8px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.record-button.side-right {
+  right: 0;
+}
+
+.record-button.side-left {
+  left: 0;
+}
+
+.dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #9ca3af;
+  transition: background-color 180ms ease;
+}
+
+.state-recording .dot {
+  background: #ef4444;
+}
+
+.state-transcribing .dot {
+  background: #f59e0b;
+}
+
+.bar-shell {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: 999px 0 0 999px;
+  background: rgba(20, 20, 24, 0.82);
+  color: #f4f4f5;
+  overflow: hidden;
+  pointer-events: none;
+  transition:
+    width 180ms ease,
+    padding 180ms ease,
+    opacity 180ms ease;
+}
+
+.bar-shell.side-right {
+  right: 26px;
+  border-radius: 999px 0 0 999px;
+}
+
+.bar-shell.side-left {
+  left: 26px;
+  border-radius: 0 999px 999px 0;
+  flex-direction: row-reverse;
+}
+
+.bar-shell.idle {
+  width: 0;
+  padding: 0;
+  opacity: 0;
+}
+
+.bar-shell.active {
+  width: 280px;
+  padding: 0 16px;
+  opacity: 1;
+}
+
+.meter {
+  flex: none;
+  width: 4px;
+  height: 24px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.15);
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+
+.meter-fill {
+  width: 100%;
+  height: 100%;
+  background: #22c55e;
+  transform-origin: bottom;
+  transform: scaleY(0);
+  transition: transform 60ms linear;
+}
+
+.text {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 14px;
+}

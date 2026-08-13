@@ -9,6 +9,7 @@ members = [
     "crates/wf-ipc",
     "crates/wf-daemon",
     "crates/wf-cli",
+    "apps/wf-app/src-tauri",
 ]
 
 [workspace.package]
