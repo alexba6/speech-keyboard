@@ -46,3 +46,17 @@ pub fn recordings_dir() -> WfResult<PathBuf> {
 pub fn database_file() -> WfResult<PathBuf> {
     Ok(data_dir()?.join("history.sqlite3"))
 }
+
+/// Répertoire pour les fichiers transitoires de session (socket IPC) :
+/// `XDG_RUNTIME_DIR`, avec repli sur le répertoire de données si indisponible
+/// (ex: session sans `logind`/systemd). Volontairement plus court que
+/// `data_dir` : un chemin de socket Unix est limité à ~108 octets par le noyau
+/// (`SUN_LEN`), une contrainte que `XDG_RUNTIME_DIR` (typiquement
+/// `/run/user/<uid>`) respecte par construction alors que `data_dir`
+/// (`~/.local/share/...`) peut la dépasser.
+pub fn runtime_dir() -> WfResult<PathBuf> {
+    match project_dirs()?.runtime_dir() {
+        Some(path) => Ok(path.to_path_buf()),
+        None => data_dir(),
+    }
+}

@@ -21,6 +21,10 @@ fetch-model:
     curl -L --fail -o "{{model_file}}" "{{model_url}}"
     @echo "Modèle téléchargé dans {{model_file}}"
 
+# Bascule l'enregistrement via wf-cli.
+toggle:
+    cargo run --quiet -p wf-cli -- toggle
+
 # Vérifie que tout le workspace compile.
 check:
     cargo check --workspace --all-targets
