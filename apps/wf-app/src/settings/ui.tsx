@@ -221,3 +221,11 @@ export const HistoryIcon = () => (
     <path d="M12 7v5l3.2 2" />
   </svg>
 );
+
+export const StatsIcon = () => (
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <rect x="4" y="13" width="4" height="7" rx="1" />
+    <rect x="10" y="8.5" width="4" height="11.5" rx="1" />
+    <rect x="16" y="4" width="4" height="16" rx="1" />
+  </svg>
+);

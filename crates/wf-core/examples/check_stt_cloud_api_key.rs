@@ -2,19 +2,21 @@
 //! dans le trousseau de l'OS, sans jamais l'afficher en clair (aperçu
 //! masqué uniquement).
 //!
-//! Usage : `cargo run --example check_stt_cloud_api_key -p wf-core`
+//! Usage : `cargo run --example check_stt_cloud_api_key -p wf-core -- [fournisseur]`
+//! (`groq` par défaut ; chaque fournisseur a sa propre clé).
 
 fn main() {
-    match wf_core::keyring::get_stt_cloud_api_key() {
+    let provider = std::env::args().nth(1).unwrap_or_else(|| "groq".to_string());
+    match wf_core::keyring::get_stt_cloud_api_key(&provider) {
         Ok(Some(key)) => {
             let len = key.chars().count();
             println!(
-                "Clé présente dans le trousseau ({len} caractères) : {}",
+                "Clé présente pour « {provider} » ({len} caractères) : {}",
                 mask(&key)
             );
         }
         Ok(None) => {
-            println!("Aucune clé enregistrée dans le trousseau.");
+            println!("Aucune clé enregistrée pour « {provider} ».");
         }
         Err(err) => {
             eprintln!("erreur : {err}");

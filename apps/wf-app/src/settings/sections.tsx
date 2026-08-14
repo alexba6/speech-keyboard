@@ -8,6 +8,7 @@
 import { useEffect, useState } from "react";
 import * as api from "./api";
 import { ModelPicker } from "./ModelPicker";
+import { ProviderPicker } from "./ProviderPicker";
 import type { Config, InputDevice, OverlayAnchor, SttBackend, UiConfig } from "./types";
 import { Badge, Card, Row, Segmented, Switch } from "./ui";
 
@@ -35,6 +36,19 @@ const LANGUAGES = [
   { code: "it", label: "Italiano" },
 ];
 
+/** Le tarif à la minute ramené à l'heure : c'est l'unité dans laquelle les
+ * fournisseurs publient leurs prix, et donc la seule forme sous laquelle le
+ * chiffre saisi ici est vérifiable d'un coup d'œil sur leur page. */
+function hourlyRate(pricePerMinute: number, currency: string): string {
+  if (!Number.isFinite(pricePerMinute) || pricePerMinute <= 0) {
+    return "aucun coût estimé";
+  }
+  const perHour = (pricePerMinute * 60).toLocaleString("fr-FR", {
+    maximumFractionDigits: 2,
+  });
+  return `soit ${perHour} ${currency} par heure`;
+}
+
 export interface SectionProps {
   config: Config;
   patch: (next: Config) => void;
@@ -49,12 +63,17 @@ function NumberField({
   onChange,
   min = 0,
   max,
+  step,
   width = "w-sm",
 }: {
   value: number;
   onChange: (next: number) => void;
   min?: number;
   max?: number;
+  /** Pas des flèches, et granularité que le navigateur accepte : sans lui,
+   * une valeur décimale (un tarif à la minute) est signalée comme invalide
+   * par le pas entier implicite. */
+  step?: number | "any";
   width?: string;
 }) {
   const [draft, setDraft] = useState(String(value));
@@ -68,6 +87,7 @@ function NumberField({
       type="number"
       min={min}
       max={max}
+      step={step}
       className={`${width} mono`}
       value={draft}
       onChange={(event) => {
@@ -202,31 +222,6 @@ export function EngineSection({
     onConfirm: () => void;
   }) => void;
 }) {
-  const [apiKeySet, setApiKeySet] = useState<boolean | null>(null);
-  const [apiKeyInput, setApiKeyInput] = useState("");
-  const [editingKey, setEditingKey] = useState(false);
-
-  useEffect(() => {
-    api
-      .apiKeyStatus()
-      .then((status) => setApiKeySet(status.is_set))
-      .catch(() => setApiKeySet(false));
-  }, []);
-
-  async function saveApiKey() {
-    const key = apiKeyInput.trim();
-    if (!key) return;
-    try {
-      await api.setApiKey(key);
-      setApiKeyInput("");
-      setApiKeySet(true);
-      setEditingKey(false);
-      notify("Clé API enregistrée dans le trousseau.");
-    } catch (err) {
-      notify(`Échec de l'enregistrement de la clé : ${err}`, "error");
-    }
-  }
-
   return (
     <div className="pane">
       <Card>
@@ -274,77 +269,43 @@ export function EngineSection({
 
       {config.stt.backend === "cloud" && (
         <Card
-          title="API compatible OpenAI"
-          description="La clé est rangée dans le trousseau système, jamais dans le fichier de configuration."
+          title="Fournisseur"
+          description="Une API compatible OpenAI. La clé est rangée dans le trousseau système — une par fournisseur —, jamais dans le fichier de configuration."
         >
-          <Row label="URL de base">
+          <ProviderPicker config={config} patch={patch} notify={notify} />
+          <Row
+            label="Prix par minute"
+            hint={`Tarif de ton fournisseur, par minute d'audio envoyé — ${hourlyRate(
+              config.stt.cloud.price_per_minute,
+              config.stt.cloud.currency,
+            )}. Utilisé pour estimer le coût affiché dans les statistiques. Le changer ne retarife jamais les dictées passées : chacune garde le coût du jour où elle a été faite.`}
+          >
+            <NumberField
+              value={config.stt.cloud.price_per_minute}
+              min={0}
+              step="any"
+              onChange={(price_per_minute) =>
+                patch({
+                  ...config,
+                  stt: { ...config.stt, cloud: { ...config.stt.cloud, price_per_minute } },
+                })
+              }
+            />
             <input
               type="text"
-              className="w-lg mono"
-              value={config.stt.cloud.base_url}
+              className="w-xs mono"
+              aria-label="Devise"
+              value={config.stt.cloud.currency}
               onChange={(event) =>
                 patch({
                   ...config,
                   stt: {
                     ...config.stt,
-                    cloud: { ...config.stt.cloud, base_url: event.target.value },
+                    cloud: { ...config.stt.cloud, currency: event.target.value },
                   },
                 })
               }
             />
-          </Row>
-          <Row label="Modèle">
-            <input
-              type="text"
-              className="w-md mono"
-              value={config.stt.cloud.model}
-              onChange={(event) =>
-                patch({
-                  ...config,
-                  stt: { ...config.stt, cloud: { ...config.stt.cloud, model: event.target.value } },
-                })
-              }
-            />
-          </Row>
-          <Row
-            label="Clé API"
-            hint={
-              apiKeySet
-                ? "Une clé est enregistrée. Elle ne peut pas être relue, seulement remplacée."
-                : "Sans clé, le moteur cloud renverra une erreur d'authentification."
-            }
-          >
-            {editingKey || apiKeySet === false ? (
-              <>
-                <input
-                  type="password"
-                  className="w-md mono"
-                  placeholder="sk-…"
-                  value={apiKeyInput}
-                  onChange={(event) => setApiKeyInput(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") saveApiKey();
-                  }}
-                />
-                <button
-                  type="button"
-                  className="btn primary"
-                  onClick={saveApiKey}
-                  disabled={!apiKeyInput.trim()}
-                >
-                  Enregistrer
-                </button>
-              </>
-            ) : (
-              <>
-                <Badge tone={apiKeySet ? "ok" : "neutral"}>
-                  {apiKeySet === null ? "vérification…" : "clé enregistrée"}
-                </Badge>
-                <button type="button" className="btn" onClick={() => setEditingKey(true)}>
-                  Remplacer
-                </button>
-              </>
-            )}
           </Row>
         </Card>
       )}

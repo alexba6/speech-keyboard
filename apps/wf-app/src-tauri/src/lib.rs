@@ -111,6 +111,7 @@ pub fn run() {
             commands::list_input_devices,
             commands::api_key_status,
             commands::set_api_key,
+            commands::list_providers,
             commands::list_models,
             commands::engine_status,
             commands::reload_engine,
@@ -122,6 +123,13 @@ pub fn run() {
             commands::delete_history_entry,
             commands::clear_history,
             commands::read_audio,
+            commands::stats_overview,
+            commands::stats_calendar,
+            commands::stats_day,
+            commands::reset_stats,
+            commands::export_stats,
+            commands::stats_details,
+            commands::stats_records,
         ])
         .setup(|app| {
             let config = Config::load_or_init()?;

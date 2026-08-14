@@ -97,7 +97,7 @@ impl LocalWhisperEngine {
 /// Format du nom de moteur local, partagé avec [`crate::engine_name`] qui
 /// doit pouvoir l'annoncer avant que le modèle ne soit chargé.
 pub(crate) fn engine_name(model: &str) -> String {
-    format!("whisper-local:{model}")
+    format!("{}{model}", crate::LOCAL_ENGINE_PREFIX)
 }
 
 #[async_trait]

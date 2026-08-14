@@ -1,10 +1,9 @@
 //! Fenêtre de réglages et d'historique : une fenêtre Tauri normale (décorée,
 //! redimensionnable), contrairement à la barre flottante (`overlay.rs`). Cachée
 //! au lancement : l'icône de zone de notification (`tray.rs`) l'affiche à la
-//! demande, en ciblant l'onglet voulu via l'événement `open-tab`. Fermer la
-//! fenêtre (croix) la cache plutôt que de la détruire — l'application continue
-//! de tourner dans la zone de notification, et rouvrir la fenêtre n'a pas
-//! besoin de la reconstruire.
+//! demande, telle qu'elle était laissée. Fermer la fenêtre (croix) la cache
+//! plutôt que de la détruire — l'application continue de tourner dans la zone
+//! de notification, et rouvrir la fenêtre n'a pas besoin de la reconstruire.
 
 use tauri::{WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 

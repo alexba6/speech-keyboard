@@ -24,12 +24,24 @@ use tokio::io::AsyncWriteExt;
 use wf_core::config::{Config, SttBackend};
 use wf_core::events::{EngineState, EngineStatus};
 use wf_ipc::protocol::Request;
-use wf_store::{SessionRecord, Store};
+use wf_store::{
+    DayDetail, DayPoint, SessionRecord, StatsDetails, StatsOverview, StatsRange, StatsRecords,
+    Store,
+};
 
 /// Charge la config depuis le disque pour peupler le formulaire de réglages.
+///
+/// Le fournisseur cloud y est **résolu** au passage : une configuration
+/// écrite avant l'existence du catalogue ne nomme aucun fournisseur, et
+/// l'interface aurait alors à deviner elle-même lequel des deux champs fait
+/// foi. La déduction se fait ici, une fois, avec la règle de
+/// `wf_stt::cloud_provider_id` — et le premier enregistrement la fixe dans le
+/// TOML. Aucune autre valeur n'est retouchée.
 #[tauri::command]
 pub fn get_settings() -> Result<Config, String> {
-    Config::load_or_init().map_err(|err| err.to_string())
+    let mut config = Config::load_or_init().map_err(|err| err.to_string())?;
+    config.stt.cloud.provider = Some(wf_stt::cloud_provider_id(&config.stt.cloud).to_string());
+    Ok(config)
 }
 
 /// Écrit la config sur disque puis l'applique à chaud, à trois endroits qui
@@ -100,10 +112,11 @@ pub struct ApiKeyStatusDto {
 }
 
 /// Ne renvoie jamais la clé elle-même, seulement si une clé est enregistrée :
-/// le formulaire affiche un simple "clé enregistrée" / "aucune clé".
+/// le formulaire affiche un simple "clé enregistrée" / "aucune clé". Une clé
+/// par fournisseur — voir `wf_core::keyring`.
 #[tauri::command]
-pub fn api_key_status() -> Result<ApiKeyStatusDto, String> {
-    wf_core::keyring::get_stt_cloud_api_key()
+pub fn api_key_status(provider: String) -> Result<ApiKeyStatusDto, String> {
+    wf_core::keyring::get_stt_cloud_api_key(&provider)
         .map(|key| ApiKeyStatusDto {
             is_set: key.is_some(),
         })
@@ -111,8 +124,69 @@ pub fn api_key_status() -> Result<ApiKeyStatusDto, String> {
 }
 
 #[tauri::command]
-pub fn set_api_key(key: String) -> Result<(), String> {
-    wf_core::keyring::set_stt_cloud_api_key(&key).map_err(|err| err.to_string())
+pub fn set_api_key(provider: String, key: String) -> Result<(), String> {
+    wf_core::keyring::set_stt_cloud_api_key(&provider, &key).map_err(|err| err.to_string())
+}
+
+/// Un modèle proposé par un fournisseur cloud, avec son tarif public.
+#[derive(Serialize)]
+pub struct ProviderModelDto {
+    id: String,
+    label: String,
+    note: String,
+    price_per_minute: f64,
+}
+
+/// Un fournisseur du catalogue `wf_stt::providers`, croisé avec la présence
+/// d'une clé pour lui dans le trousseau — l'interface a besoin des deux en
+/// même temps, et un seul aller-retour suffit.
+#[derive(Serialize)]
+pub struct ProviderDto {
+    id: String,
+    label: String,
+    note: String,
+    base_url: String,
+    editable_base_url: bool,
+    needs_api_key: bool,
+    console_url: Option<String>,
+    models: Vec<ProviderModelDto>,
+    /// Une clé est enregistrée pour ce fournisseur. Jamais la clé elle-même.
+    has_api_key: bool,
+}
+
+/// Le catalogue des fournisseurs cloud. Le mode « personnalisé » n'y figure
+/// pas : il se définit par l'absence d'entrée (`wf_stt::providers::CUSTOM_ID`),
+/// et c'est l'interface qui en propose la carte.
+#[tauri::command]
+pub fn list_providers() -> Result<Vec<ProviderDto>, String> {
+    wf_stt::providers::PROVIDERS
+        .iter()
+        .map(|provider| {
+            let has_api_key = wf_core::keyring::get_stt_cloud_api_key(provider.id)
+                .map_err(|err| err.to_string())?
+                .is_some();
+            Ok(ProviderDto {
+                id: provider.id.to_string(),
+                label: provider.label.to_string(),
+                note: provider.note.to_string(),
+                base_url: provider.base_url.to_string(),
+                editable_base_url: provider.editable_base_url,
+                needs_api_key: provider.needs_api_key,
+                console_url: provider.console_url.map(str::to_string),
+                models: provider
+                    .models
+                    .iter()
+                    .map(|model| ProviderModelDto {
+                        id: model.id.to_string(),
+                        label: model.label.to_string(),
+                        note: model.note.to_string(),
+                        price_per_minute: model.price_per_minute,
+                    })
+                    .collect(),
+                has_api_key,
+            })
+        })
+        .collect()
 }
 
 /// Un modèle local tel que présenté dans les réglages : ses caractéristiques
@@ -642,4 +716,265 @@ pub async fn read_audio(store: tauri::State<'_, Store>, audio_path: String) -> R
         .await
         .map_err(|err| err.to_string())?;
     Ok(STANDARD.encode(bytes))
+}
+
+// ---------- Métriques (mémoire longue de l'usage, table `stats_sessions`) ----------
+
+#[derive(Serialize)]
+pub struct StatsOverviewDto {
+    words_total: i64,
+    words_previous_period: Option<i64>,
+    sessions_total: i64,
+    speech_ms_total: i64,
+    current_streak_days: i64,
+    longest_streak_days: i64,
+}
+
+impl From<StatsOverview> for StatsOverviewDto {
+    fn from(overview: StatsOverview) -> Self {
+        Self {
+            words_total: overview.words_total,
+            words_previous_period: overview.words_previous_period,
+            sessions_total: overview.sessions_total,
+            speech_ms_total: overview.speech_ms_total,
+            current_streak_days: overview.current_streak_days,
+            longest_streak_days: overview.longest_streak_days,
+        }
+    }
+}
+
+/// Les quatre chiffres de tête sur `range` (`"7d"`, `"30d"`, `"12m"` ou
+/// `"all"`).
+#[tauri::command]
+pub async fn stats_overview(
+    store: tauri::State<'_, Store>,
+    range: String,
+) -> Result<StatsOverviewDto, String> {
+    let range =
+        StatsRange::parse(&range).ok_or_else(|| format!("période inconnue : « {range} »"))?;
+    store
+        .stats_overview(range, wf_core::unix_now())
+        .await
+        .map(Into::into)
+        .map_err(|err| err.to_string())
+}
+
+#[derive(Serialize)]
+pub struct DayPointDto {
+    date: String,
+    count: i64,
+    words: i64,
+    speech_ms: i64,
+}
+
+impl From<DayPoint> for DayPointDto {
+    fn from(point: DayPoint) -> Self {
+        Self {
+            date: point.date,
+            count: point.count,
+            words: point.words,
+            speech_ms: point.speech_ms,
+        }
+    }
+}
+
+/// Calendrier d'activité entre `from` et `to` inclus (`"AAAA-MM-JJ"`) : un
+/// point par jour actif, jamais un pour chaque jour de la période.
+#[tauri::command]
+pub async fn stats_calendar(
+    store: tauri::State<'_, Store>,
+    from: String,
+    to: String,
+) -> Result<Vec<DayPointDto>, String> {
+    store
+        .stats_calendar(from, to)
+        .await
+        .map(|points| points.into_iter().map(Into::into).collect())
+        .map_err(|err| err.to_string())
+}
+
+#[derive(Serialize)]
+pub struct DayDetailDto {
+    date: String,
+    count: i64,
+    words: i64,
+    speech_ms: i64,
+    first_created_at: i64,
+    last_created_at: i64,
+    cost_micros: i64,
+    still_in_history: i64,
+}
+
+impl From<DayDetail> for DayDetailDto {
+    fn from(detail: DayDetail) -> Self {
+        Self {
+            date: detail.date,
+            count: detail.count,
+            words: detail.words,
+            speech_ms: detail.speech_ms,
+            first_created_at: detail.first_created_at,
+            last_created_at: detail.last_created_at,
+            cost_micros: detail.cost_micros,
+            still_in_history: detail.still_in_history,
+        }
+    }
+}
+
+/// Détail d'un jour (`"AAAA-MM-JJ"`) pour le tiroir du calendrier. `null` si
+/// aucune dictée n'a abouti ce jour-là.
+#[tauri::command]
+pub async fn stats_day(
+    store: tauri::State<'_, Store>,
+    date: String,
+) -> Result<Option<DayDetailDto>, String> {
+    store
+        .stats_day(date)
+        .await
+        .map(|detail| detail.map(Into::into))
+        .map_err(|err| err.to_string())
+}
+
+/// Réinitialisation explicite des statistiques — zone dangereuse distincte
+/// d'« Effacer l'historique » : les deux tables ne se suivent jamais l'une
+/// l'autre (voir `wf_store::Store::reset_stats`).
+#[tauri::command]
+pub async fn reset_stats(store: tauri::State<'_, Store>) -> Result<(), String> {
+    store.reset_stats().await.map_err(|err| err.to_string())
+}
+
+/// Export CSV complet de `stats_sessions`, pour l'utilisateur qui veut ses
+/// propres chiffres hors de l'application.
+#[tauri::command]
+pub async fn export_stats(store: tauri::State<'_, Store>) -> Result<String, String> {
+    store
+        .export_stats_csv()
+        .await
+        .map_err(|err| err.to_string())
+}
+
+#[derive(Serialize)]
+pub struct DurationBucketsDto {
+    under_10s: i64,
+    s10_30: i64,
+    s30_2m: i64,
+    over_2m: i64,
+}
+
+#[derive(Serialize)]
+pub struct ReliabilityBreakdownDto {
+    ok: i64,
+    empty: i64,
+    error: i64,
+}
+
+#[derive(Serialize)]
+pub struct EngineBreakdownDto {
+    local_words: i64,
+    local_sessions: i64,
+    cloud_words: i64,
+    cloud_sessions: i64,
+    cloud_cost_micros: i64,
+    cloud_unpriced_sessions: i64,
+}
+
+#[derive(Serialize)]
+pub struct ModelPerformanceDto {
+    model: String,
+    speech_ms: i64,
+    compute_ms: i64,
+}
+
+#[derive(Serialize)]
+pub struct StatsDetailsDto {
+    hourly_words: [i64; 24],
+    weekday_words: [i64; 7],
+    duration_buckets: DurationBucketsDto,
+    reliability: ReliabilityBreakdownDto,
+    engine_breakdown: EngineBreakdownDto,
+    model_performance: Vec<ModelPerformanceDto>,
+}
+
+impl From<StatsDetails> for StatsDetailsDto {
+    fn from(details: StatsDetails) -> Self {
+        Self {
+            hourly_words: details.hourly_words,
+            weekday_words: details.weekday_words,
+            duration_buckets: DurationBucketsDto {
+                under_10s: details.duration_buckets.under_10s,
+                s10_30: details.duration_buckets.s10_30,
+                s30_2m: details.duration_buckets.s30_2m,
+                over_2m: details.duration_buckets.over_2m,
+            },
+            reliability: ReliabilityBreakdownDto {
+                ok: details.reliability.ok,
+                empty: details.reliability.empty,
+                error: details.reliability.error,
+            },
+            engine_breakdown: EngineBreakdownDto {
+                local_words: details.engine_breakdown.local_words,
+                local_sessions: details.engine_breakdown.local_sessions,
+                cloud_words: details.engine_breakdown.cloud_words,
+                cloud_sessions: details.engine_breakdown.cloud_sessions,
+                cloud_cost_micros: details.engine_breakdown.cloud_cost_micros,
+                cloud_unpriced_sessions: details.engine_breakdown.cloud_unpriced_sessions,
+            },
+            model_performance: details
+                .model_performance
+                .into_iter()
+                .map(|entry| ModelPerformanceDto {
+                    model: entry.model,
+                    speech_ms: entry.speech_ms,
+                    compute_ms: entry.compute_ms,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Le reste du catalogue de métriques (rythme, fiabilité, moteurs) sur
+/// `range` — voir `wf_store::Store::stats_details`.
+#[tauri::command]
+pub async fn stats_details(
+    store: tauri::State<'_, Store>,
+    range: String,
+) -> Result<StatsDetailsDto, String> {
+    let range =
+        StatsRange::parse(&range).ok_or_else(|| format!("période inconnue : « {range} »"))?;
+    store
+        .stats_details(range, wf_core::unix_now())
+        .await
+        .map(Into::into)
+        .map_err(|err| err.to_string())
+}
+
+#[derive(Serialize)]
+pub struct StatsRecordsDto {
+    total_words: i64,
+    longest_dictation_words: i64,
+    longest_dictation_ms: i64,
+    total_cost_micros: i64,
+    unpriced_cloud_sessions: i64,
+}
+
+impl From<StatsRecords> for StatsRecordsDto {
+    fn from(records: StatsRecords) -> Self {
+        Self {
+            total_words: records.total_words,
+            longest_dictation_words: records.longest_dictation_words,
+            longest_dictation_ms: records.longest_dictation_ms,
+            total_cost_micros: records.total_cost_micros,
+            unpriced_cloud_sessions: records.unpriced_cloud_sessions,
+        }
+    }
+}
+
+/// Records absolus, jamais bornés à une période — voir
+/// `wf_store::Store::stats_records`.
+#[tauri::command]
+pub async fn stats_records(store: tauri::State<'_, Store>) -> Result<StatsRecordsDto, String> {
+    store
+        .stats_records()
+        .await
+        .map(Into::into)
+        .map_err(|err| err.to_string())
 }

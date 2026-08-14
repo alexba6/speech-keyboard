@@ -4,18 +4,20 @@ import * as api from "./api";
 import type { Config } from "./types";
 import { AudioSection, EngineSection, OverlaySection, StorageSection } from "./sections";
 import { HistoryTab } from "./HistoryTab";
+import { StatsTab } from "./StatsTab";
 import {
   ConfirmDialog,
   EngineIcon,
   HistoryIcon,
   MicIcon,
   OverlayIcon,
+  StatsIcon,
   StorageIcon,
   Toast,
 } from "./ui";
 import "./settings.css";
 
-type Pane = "audio" | "engine" | "overlay" | "storage" | "history";
+type Pane = "audio" | "engine" | "overlay" | "storage" | "stats" | "history";
 
 const PANES: {
   id: Pane;
@@ -25,6 +27,22 @@ const PANES: {
   icon: () => ReactElement;
   group: "settings" | "data";
 }[] = [
+  {
+    id: "stats",
+    label: "Statistiques",
+    title: "Statistiques",
+    subtitle: "Ce que ta voix a produit, jour après jour.",
+    icon: StatsIcon,
+    group: "data",
+  },
+  {
+    id: "history",
+    label: "Historique",
+    title: "Historique",
+    subtitle: "Toutes tes dictées, réécoutables et recopiables.",
+    icon: HistoryIcon,
+    group: "data",
+  },
   {
     id: "audio",
     label: "Audio",
@@ -56,14 +74,6 @@ const PANES: {
     subtitle: "Ce qui est conservé sur le disque, et pour combien de temps.",
     icon: StorageIcon,
     group: "settings",
-  },
-  {
-    id: "history",
-    label: "Historique",
-    title: "Historique",
-    subtitle: "Toutes tes dictées, réécoutables et recopiables.",
-    icon: HistoryIcon,
-    group: "data",
   },
 ];
 
@@ -97,7 +107,7 @@ interface ConfirmOptions {
 }
 
 export function SettingsApp() {
-  const [pane, setPane] = useState<Pane>("audio");
+  const [pane, setPane] = useState<Pane>("stats");
   const [config, setConfig] = useState<Config | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
@@ -133,16 +143,6 @@ export function SettingsApp() {
     type Moved = Pick<Config["ui"], "anchor" | "monitor" | "offset">;
     const unlisten = listen<Moved>("overlay-moved", ({ payload }) =>
       setConfig((current) => current && { ...current, ui: { ...current.ui, ...payload } }),
-    );
-    return () => {
-      unlisten.then((stop) => stop());
-    };
-  }, []);
-
-  // Ouverture ciblée depuis le menu de la zone de notification (`tray.rs`).
-  useEffect(() => {
-    const unlisten = listen<"settings" | "history">("open-tab", (event) =>
-      setPane(event.payload === "history" ? "history" : "audio"),
     );
     return () => {
       unlisten.then((stop) => stop());
@@ -229,21 +229,35 @@ export function SettingsApp() {
     if (pane === "history") {
       return <HistoryTab key={historyKey} notify={notify} askConfirm={askConfirm} />;
     }
+    if (pane === "stats") {
+      // Les métriques s'affichent sans attendre la configuration (page
+      // d'ouverture) : le symbole de devise par défaut tient jusqu'à ce
+      // qu'elle arrive.
+      return (
+        <StatsTab
+          notify={notify}
+          askConfirm={askConfirm}
+          currency={config?.stt.cloud.currency ?? "€"}
+        />
+      );
+    }
     if (loadError) {
       return (
-        <div className="error-box">
-          <strong>Impossible de charger les réglages</strong>
-          {loadError}
+        <div className="pane">
+          <div className="error-box">
+            <strong>Impossible de charger les réglages</strong>
+            {loadError}
+          </div>
         </div>
       );
     }
     if (!config) {
       return (
-        <>
+        <div className="pane">
           <div className="skeleton" />
           <div className="skeleton" />
           <div className="skeleton" />
-        </>
+        </div>
       );
     }
     const props = { config, patch, notify };
@@ -299,10 +313,10 @@ export function SettingsApp() {
           </span>
         </div>
 
-        <div className="nav-label">Réglages</div>
-        {navGroup("settings")}
         <div className="nav-label">Données</div>
         {navGroup("data")}
+        <div className="nav-label">Réglages</div>
+        {navGroup("settings")}
 
         <div className="side-foot">
           <div className="state-line">

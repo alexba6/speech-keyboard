@@ -1,6 +1,5 @@
-//! Icône de zone de notification : ouvrir les réglages ou l'historique,
-//! basculer la dictée, quitter. Icône reflétant l'état (repos / enregistrement
-//! / transcription).
+//! Icône de zone de notification : ouvrir le panneau, basculer la dictée,
+//! quitter. Icône reflétant l'état (repos / enregistrement / transcription).
 //!
 //! Sous GNOME, l'affichage dépend de l'extension AppIndicator (présente par
 //! défaut sur Ubuntu, pas garantie ailleurs). `create_tray` propage l'erreur à
@@ -12,7 +11,7 @@ use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIcon,
     tray::TrayIconBuilder,
-    AppHandle, Emitter, Manager,
+    AppHandle, Manager,
 };
 use wf_core::events::DaemonState;
 use wf_ipc::protocol::Request;
@@ -71,22 +70,17 @@ impl Indicator {
     }
 }
 
-const OPEN_SETTINGS: &str = "open-settings";
-const OPEN_HISTORY: &str = "open-history";
+const OPEN_PANEL: &str = "open-panel";
 const TOGGLE: &str = "toggle";
 const QUIT: &str = "quit";
 
 pub fn create_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
-    let open_settings = MenuItem::with_id(app, OPEN_SETTINGS, "Ouvrir les réglages", true, None::<&str>)?;
-    let open_history = MenuItem::with_id(app, OPEN_HISTORY, "Ouvrir l'historique", true, None::<&str>)?;
+    let open_panel = MenuItem::with_id(app, OPEN_PANEL, "Ouvrir Speech Keyboard", true, None::<&str>)?;
     let toggle = MenuItem::with_id(app, TOGGLE, "Basculer la dictée (pause/reprise)", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, QUIT, "Quitter", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
 
-    let menu = Menu::with_items(
-        app,
-        &[&open_settings, &open_history, &separator, &toggle, &separator, &quit],
-    )?;
+    let menu = Menu::with_items(app, &[&open_panel, &separator, &toggle, &separator, &quit])?;
 
     // L'icône démarre sur « préparation » : au lancement, le moteur est
     // toujours en cours de chargement (`Daemon::init`).
@@ -96,8 +90,7 @@ pub fn create_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
         .tooltip(Indicator::Loading.tooltip())
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            OPEN_SETTINGS => show_settings_tab(app, "settings"),
-            OPEN_HISTORY => show_settings_tab(app, "history"),
+            OPEN_PANEL => show_panel(app),
             TOGGLE => {
                 // Le daemon n'est géré qu'une fois `Daemon::init` terminé
                 // (lib.rs) : un clic pendant le démarrage (amorçage du
@@ -117,13 +110,16 @@ pub fn create_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
         .build(app)
 }
 
-fn show_settings_tab(app: &AppHandle, tab: &str) {
+/// Affiche le panneau tel qu'il était laissé, sans forcer d'onglet — un
+/// seul bouton d'entrée, plutôt qu'un choix entre réglages et historique
+/// avant même d'avoir ouvert quoi que ce soit (l'historique reste à un
+/// clic une fois la fenêtre ouverte).
+fn show_panel(app: &AppHandle) {
     let Some(window) = app.get_webview_window("settings") else {
         return;
     };
     let _ = window.show();
     let _ = window.set_focus();
-    let _ = window.emit("open-tab", tab);
 }
 
 /// Met à jour l'icône et son infobulle. Sans effet notable si `create_tray` a

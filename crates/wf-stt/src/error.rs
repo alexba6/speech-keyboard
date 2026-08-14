@@ -40,4 +40,24 @@ pub enum SttError {
     MissingApiKey,
 }
 
+impl SttError {
+    /// Catégorie stable pour les métriques d'usage (colonne `error_kind` de
+    /// `stats_sessions`) : le message complet varie à chaque appel (chemin,
+    /// code HTTP, corps de réponse...), la catégorie non — c'est elle qui
+    /// reste agrégable dans le temps.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            SttError::ModelNotFound { .. } => "model_not_found",
+            SttError::InvalidModelId { .. } => "invalid_model_id",
+            SttError::Core(_) => "core",
+            SttError::Whisper { .. } => "whisper",
+            SttError::TaskJoin(_) => "task_join",
+            SttError::Wav(_) => "wav",
+            SttError::Http(_) => "http",
+            SttError::CloudApi { .. } => "cloud_api",
+            SttError::MissingApiKey => "missing_api_key",
+        }
+    }
+}
+
 pub type SttResult<T> = Result<T, SttError>;

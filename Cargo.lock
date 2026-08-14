@@ -5554,6 +5554,7 @@ dependencies = [
 name = "wf-store"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "rusqlite",
  "thiserror 2.0.20",
  "tokio",

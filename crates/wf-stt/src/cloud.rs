@@ -36,18 +36,48 @@ pub struct CloudSttEngine {
     base_url: String,
     model: String,
     name: String,
+    /// Fournisseur dont la clé sera lue au trousseau : chacun a la sienne
+    /// (voir [`wf_core::keyring`]).
+    provider: String,
 }
+
+/// Chemin ajouté à la base pour atteindre le point d'entrée de
+/// transcription.
+const TRANSCRIPTIONS_PATH: &str = "/audio/transcriptions";
 
 impl CloudSttEngine {
     pub fn new(config: &CloudSttConfig) -> SttResult<Self> {
         let client = Client::builder().timeout(REQUEST_TIMEOUT).build()?;
+        let provider = crate::cloud_provider_id(config).to_string();
+        // L'URL vient du catalogue dès que le fournisseur en impose une : le
+        // champ de la configuration n'a plus voix au chapitre, même s'il
+        // porte encore l'URL d'un fournisseur précédent.
+        let base_url = crate::providers::resolve_base_url(&provider, &config.base_url);
         Ok(Self {
             client,
-            base_url: config.base_url.trim_end_matches('/').to_string(),
+            base_url: normalize_base_url(&base_url),
             model: config.model.clone(),
             name: engine_name(&config.model),
+            provider,
         })
     }
+}
+
+/// Ramène l'URL saisie à une **base**, sur laquelle
+/// [`TRANSCRIPTIONS_PATH`] s'ajoutera.
+///
+/// Les fournisseurs documentent leur point d'entrée complet
+/// (`…/openai/v1/audio/transcriptions`), et c'est celui-là qu'on colle dans
+/// un champ de texte libre. Sans ce nettoyage, le chemin se retrouve en
+/// double et l'API répond un 404 dont le message ne dit rien du réglage
+/// fautif — constaté en passant d'OpenAI à Groq.
+pub(crate) fn normalize_base_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    trimmed
+        .strip_suffix(TRANSCRIPTIONS_PATH)
+        .unwrap_or(trimmed)
+        .trim_end_matches('/')
+        .to_string()
 }
 
 /// Format du nom de moteur cloud, partagé avec [`crate::engine_name`] qui
@@ -64,8 +94,14 @@ impl SttEngine for CloudSttEngine {
 
     async fn transcribe(&self, pcm: &[f32], language: &str) -> SttResult<String> {
         // La clé n'est jamais dans le TOML, seulement dans le trousseau de
-        // l'OS. Absence claire plutôt qu'une panique.
-        let api_key = keyring::get_stt_cloud_api_key()?.ok_or(SttError::MissingApiKey)?;
+        // l'OS. Absence claire plutôt qu'une panique — sauf pour un fournisseur
+        // qui n'en demande pas (serveur auto-hébergé), où l'absence est l'état
+        // normal.
+        let api_key = keyring::get_stt_cloud_api_key(&self.provider)?;
+        let needs_key = crate::providers::find(&self.provider).is_none_or(|p| p.needs_api_key);
+        if api_key.is_none() && needs_key {
+            return Err(SttError::MissingApiKey);
+        }
 
         let wav_bytes = encode_wav(pcm)?;
         let audio_duration_s = pcm.len() as f64 / WHISPER_SAMPLE_RATE_HZ as f64;
@@ -78,16 +114,16 @@ impl SttEngine for CloudSttEngine {
             .text("model", self.model.clone())
             .text("language", language.to_string());
 
-        let url = format!("{}/audio/transcriptions", self.base_url);
+        let url = format!("{}{TRANSCRIPTIONS_PATH}", self.base_url);
 
         let started_at = Instant::now();
-        let response = self
-            .client
-            .post(&url)
-            .bearer_auth(&api_key)
-            .multipart(form)
-            .send()
-            .await?;
+        let mut request = self.client.post(&url).multipart(form);
+        // Un serveur local sans authentification refuse parfois un en-tête
+        // `Authorization` vide : mieux vaut ne pas l'envoyer du tout.
+        if let Some(api_key) = &api_key {
+            request = request.bearer_auth(api_key);
+        }
+        let response = request.send().await?;
 
         let status = response.status();
         if !status.is_success() {
@@ -138,6 +174,33 @@ fn encode_wav(pcm: &[f32]) -> SttResult<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Les trois formes qu'on colle réellement dans le champ « URL de
+    /// base » doivent mener à la même requête : la base, la base avec un
+    /// slash final, et le point d'entrée complet copié de la documentation
+    /// du fournisseur.
+    #[test]
+    fn every_written_form_of_the_endpoint_leads_to_the_same_url() {
+        let expected = "https://api.groq.com/openai/v1";
+        for raw in [
+            "https://api.groq.com/openai/v1",
+            "https://api.groq.com/openai/v1/",
+            "https://api.groq.com/openai/v1/audio/transcriptions",
+            "  https://api.groq.com/openai/v1/audio/transcriptions/  ",
+        ] {
+            assert_eq!(normalize_base_url(raw), expected, "URL saisie : « {raw} »");
+        }
+    }
+
+    /// Un chemin qui *contient* le mot sans en être le suffixe ne doit pas
+    /// être amputé : seul le point d'entrée en fin d'URL est retiré.
+    #[test]
+    fn a_base_that_merely_mentions_the_path_is_left_alone() {
+        assert_eq!(
+            normalize_base_url("https://exemple.test/audio/transcriptions/v1"),
+            "https://exemple.test/audio/transcriptions/v1"
+        );
+    }
 
     #[test]
     fn encode_wav_produces_a_valid_riff_wave_header() {

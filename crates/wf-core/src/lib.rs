@@ -3,6 +3,7 @@
 //! contrainte est structurelle, ne pas l'introduire.
 
 pub mod config;
+pub mod counting;
 pub mod error;
 pub mod events;
 pub mod keyring;

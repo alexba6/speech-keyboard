@@ -32,11 +32,16 @@ use wf_audio::{EnergyVad, Frame, Segmenter, WavFileWriter, FRAME_SIZE};
 use wf_core::config::Config;
 use wf_core::events::{DaemonState, Event};
 use wf_post::{Context as PostContext, PostProcessor, Stage};
-use wf_stt::SttEngine;
-use wf_store::{NewSession, Store};
+use wf_stt::{configured_model, SttEngine};
+use wf_store::{NewSession, NewStatsSession, SessionOutcome, Store};
 
 use crate::clipboard::ClipboardHandle;
 use crate::DaemonResult;
+
+/// Version de ce binaire, écrite telle quelle dans `stats_sessions.app_version`
+/// — utile a posteriori pour dater un changement de comportement dans les
+/// courbes sans avoir à croiser avec l'historique des commits.
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Dépendances d'une session, résolues à son démarrage. Le moteur (chargé une
 /// fois et gardé en RAM) est capturé ici pour toute la durée de la session :
@@ -64,9 +69,51 @@ struct SessionMeta {
     /// Pour calculer `duration_ms` à la finalisation.
     started_at: Instant,
     engine_name: String,
+    /// Identifiant de modèle seul (sans le backend), pour
+    /// `stats_sessions.model` — voir [`NewStatsSession::model`].
+    model: Option<String>,
     /// Chemin relatif au répertoire des enregistrements, `None` si la
     /// conservation audio est désactivée.
     audio_rel_path: Option<String>,
+    /// Tarif cloud en micro-unités de devise par minute, capturé au
+    /// démarrage — comme le moteur lui-même : une dictée se facture au prix
+    /// affiché quand elle a commencé, jamais à celui d'un réglage changé
+    /// pendant qu'elle courait. `None` pour un moteur local, qui n'est pas
+    /// facturé du tout.
+    cloud_price_micros_per_min: Option<i64>,
+}
+
+/// Accumulateurs remontés du worker de transcription vers la finalisation :
+/// tout ce qu'une ligne de `stats_sessions` doit connaître et qu'aucune des
+/// deux tâches ne connaît individuellement (segments, temps, échecs).
+#[derive(Debug, Default)]
+struct SegmentTally {
+    /// Somme des durées des segments retenus par le VAD — le dénominateur
+    /// honnête du débit (mots/minute), contrairement à la durée de session
+    /// qui inclut les silences.
+    speech_ms: u64,
+    /// Secondes d'audio facturables : chaque segment **transcrit avec
+    /// succès** arrondi à la seconde supérieure, puis sommé. Distinct de
+    /// `speech_ms` sur deux points, qui sont les deux règles de facturation
+    /// retenues :
+    /// - l'arrondi est fait segment par segment, parce que chaque segment
+    ///   est une requête HTTP distincte, facturée pour elle-même ;
+    /// - un segment en échec n'y entre pas : l'API a répondu une erreur,
+    ///   elle ne la facture pas.
+    ///
+    /// Aucun minimum par requête n'est appliqué (certains fournisseurs en
+    /// imposent un, ~10 s chez Groq) : le total serait faux pour ceux qui
+    /// n'en ont pas, et c'est une estimation, pas une facture.
+    billable_s: u64,
+    /// Temps de calcul cumulé passé dans le moteur, succès et échecs
+    /// confondus : contrairement aux compteurs du moteur, qui n'existent que
+    /// pour le facteur temps réel et excluent donc les échecs, ici on veut le
+    /// temps réellement dépensé.
+    compute_ms: u64,
+    segments: u32,
+    had_error: bool,
+    /// Catégorie du dernier échec de segment rencontré dans la session.
+    error_kind: Option<String>,
 }
 
 /// Poignée sur une session en cours, permettant de demander son arrêt.
@@ -187,12 +234,17 @@ pub fn start(config: &Config, deps: SessionDeps) -> DaemonResult<SessionHandle> 
         }
     }
 
+    let engine_name = deps.engine.name().to_string();
+    let cloud_price_micros_per_min = (!wf_stt::is_local_engine(&engine_name))
+        .then(|| config.stt.cloud.price_micros_per_minute());
     let meta = SessionMeta {
         id: session_id,
         created_at,
         started_at: Instant::now(),
-        engine_name: deps.engine.name().to_string(),
+        engine_name,
+        model: Some(configured_model(&config.stt).to_string()),
         audio_rel_path,
+        cloud_price_micros_per_min,
     };
 
     spawn_segmenting_task(
@@ -256,22 +308,27 @@ fn spawn_transcription_worker(
             language: language.clone(),
         };
         let mut full_text = String::new();
+        let mut tally = SegmentTally::default();
 
         while let Some(segment_frames) = segment_rx.recv().await {
             let pcm = flatten(&segment_frames);
             let audio_ms = (pcm.len() as u64 * 1000) / wf_audio::SAMPLE_RATE as u64;
+            tally.segments += 1;
+            tally.speech_ms += audio_ms;
+
             let transcribe_started = Instant::now();
             let outcome = deps.engine.transcribe(&pcm, &language).await;
+            let elapsed_ms = transcribe_started.elapsed().as_millis() as u64;
+            tally.compute_ms += elapsed_ms;
             if outcome.is_ok() {
+                // Requête aboutie : c'est celle-là, et elle seule, que le
+                // fournisseur facture (voir `SegmentTally::billable_s`).
+                tally.billable_s += audio_ms.div_ceil(1_000);
                 // Alimente le facteur temps réel affiché dans les réglages :
                 // la seule mesure honnête de « ce modèle est-il assez rapide
                 // sur cette machine ? ». Les échecs sont exclus, leur durée
                 // ne dit rien du débit du moteur.
-                crate::engine::record_segment(
-                    &deps.stats,
-                    audio_ms,
-                    transcribe_started.elapsed().as_millis() as u64,
-                );
+                crate::engine::record_segment(&deps.stats, audio_ms, elapsed_ms);
             }
             match outcome {
                 // Segment de silence pur : rien à ajouter.
@@ -290,6 +347,8 @@ fn spawn_transcription_worker(
                         .send(Event::SegmentTranscribed { text: processed });
                 }
                 Err(err) => {
+                    tally.had_error = true;
+                    tally.error_kind = Some(err.kind().to_string());
                     warn!(error = %err, "échec de transcription d'un segment");
                     let _ = deps.event_tx.send(Event::Error {
                         message: err.to_string(),
@@ -298,7 +357,7 @@ fn spawn_transcription_worker(
             }
         }
 
-        finalize_session(full_text, post_context, deps, meta).await;
+        finalize_session(full_text, post_context, deps, meta, tally).await;
     });
 }
 
@@ -307,6 +366,7 @@ async fn finalize_session(
     post_context: PostContext,
     deps: SessionDeps,
     meta: SessionMeta,
+    tally: SegmentTally,
 ) {
     let SessionDeps {
         post_processor,
@@ -321,10 +381,53 @@ async fn finalize_session(
         .process(full_text, Stage::Final, &post_context)
         .await;
 
-    if final_text.is_empty() {
-        // Rien n'a été transcrit (session vide ou aussitôt annulée) : pas
-        // d'entrée d'historique, et on supprime le WAV déjà écrit pour ne
-        // laisser aucun fichier orphelin.
+    // Mémoire longue de l'usage (table `stats_sessions`) : écrite dans les
+    // **trois** issues d'une session — succès, session vide, échec moteur —
+    // contrairement à l'historique ci-dessous, qui n'existe qu'en cas de
+    // texte non vide. Sans ça, les métriques de fiabilité ne mesureraient
+    // que les succès.
+    let (word_count, char_count) = wf_core::counting::count_words(&final_text);
+    // En dessous de `MIN_SIGNIFICANT_WORDS`, on traite le résultat comme une
+    // session vide : un déclenchement accidentel du raccourci ou une
+    // hallucination Whisper produit typiquement un seul mot, jamais une
+    // phrase complète (voir le seuil, `wf_core::counting`).
+    let is_significant = word_count >= wf_core::counting::MIN_SIGNIFICANT_WORDS;
+    let outcome = if is_significant {
+        SessionOutcome::Ok
+    } else if tally.had_error {
+        SessionOutcome::Error
+    } else {
+        SessionOutcome::Empty
+    };
+    let stats_record = NewStatsSession {
+        session_id: meta.id.clone(),
+        created_at: meta.created_at,
+        word_count,
+        char_count,
+        session_ms: meta.started_at.elapsed().as_millis() as i64,
+        speech_ms: tally.speech_ms as i64,
+        compute_ms: tally.compute_ms as i64,
+        segments: tally.segments,
+        engine: meta.engine_name.clone(),
+        model: meta.model.clone(),
+        language: post_context.language.clone(),
+        app_version: APP_VERSION.to_string(),
+        outcome,
+        error_kind: tally.error_kind.clone(),
+        cost_micros: cloud_cost_micros(meta.cloud_price_micros_per_min, tally.billable_s),
+        price_micros_per_min: meta.cloud_price_micros_per_min,
+    };
+    if let Err(err) = store.insert_stats_session(stats_record).await {
+        error!(error = %err, "échec de l'enregistrement de la session en statistiques");
+        let _ = event_tx.send(Event::Error {
+            message: err.to_string(),
+        });
+    }
+
+    if !is_significant {
+        // Rien d'assez significatif n'a été transcrit (session vide, moins de
+        // deux mots, ou aussitôt annulée) : pas d'entrée d'historique, et on
+        // supprime le WAV déjà écrit pour ne laisser aucun fichier orphelin.
         if let Some(rel_path) = &meta.audio_rel_path {
             let full_path = store.recordings_dir().join(rel_path);
             if let Err(err) = tokio::fs::remove_file(&full_path).await {
@@ -390,4 +493,58 @@ fn flatten(frames: &[Frame]) -> Vec<f32> {
 fn frame_rms(frame: &Frame) -> f32 {
     let sum_sq: f32 = frame.iter().map(|&s| s * s).sum();
     (sum_sq / frame.len() as f32).sqrt()
+}
+
+/// Coût figé d'une session, en micro-unités de devise : les secondes
+/// facturables au tarif capturé au démarrage. `0` en local (`price` à
+/// `None`), où il n'y a rien à facturer.
+///
+/// Le calcul est entier de bout en bout — un coût en micro-unités est déjà
+/// mille fois plus fin que le centime, et une somme d'entiers reste exacte
+/// sur des dizaines de milliers de dictées, ce qu'une somme de `f64` ne
+/// garantit pas.
+fn cloud_cost_micros(price_micros_per_min: Option<i64>, billable_s: u64) -> i64 {
+    let Some(price) = price_micros_per_min else {
+        return 0;
+    };
+    // Arrondi au plus proche plutôt que troncature : sur des milliers de
+    // dictées courtes, tronquer sous-estimerait systématiquement le total.
+    (price * billable_s as i64 + 30) / 60
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_local_session_costs_nothing_however_long_it_is() {
+        assert_eq!(cloud_cost_micros(None, 3_600), 0);
+    }
+
+    /// Le tarif de référence (0,006 €/min, soit 6 000 µ€/min) sur une minute
+    /// pleine doit rendre exactement le tarif — c'est le seul point où le
+    /// chiffre affiché dans les réglages et celui stocké en base se
+    /// vérifient l'un l'autre.
+    #[test]
+    fn a_full_minute_of_cloud_costs_exactly_one_minute_of_rate() {
+        assert_eq!(cloud_cost_micros(Some(6_000), 60), 6_000);
+        assert_eq!(cloud_cost_micros(Some(6_000), 30), 3_000);
+    }
+
+    #[test]
+    fn a_partial_second_rounds_to_the_nearest_micro_unit() {
+        // 6 000 µ€/min × 1 s = 100 µ€ pile.
+        assert_eq!(cloud_cost_micros(Some(6_000), 1), 100);
+        // 100 µ€/min × 1 s = 1,67 µ€ → 2, jamais 1 : tronquer sous-estimerait
+        // toujours dans le même sens.
+        assert_eq!(cloud_cost_micros(Some(100), 1), 2);
+    }
+
+    /// Un moteur cloud dont le tarif a été mis à zéro (fournisseur gratuit,
+    /// ou saisie absurde ramenée à 0 par `price_micros_per_minute`) reste
+    /// distinct du local : le tarif est *connu*, il vaut zéro.
+    #[test]
+    fn a_zero_rate_costs_nothing_but_stays_a_known_rate() {
+        assert_eq!(cloud_cost_micros(Some(0), 120), 0);
+    }
 }

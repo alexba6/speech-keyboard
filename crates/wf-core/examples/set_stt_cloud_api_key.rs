@@ -1,13 +1,15 @@
 //! Outil de dépannage : enregistre la clé API du backend STT cloud dans le
 //! trousseau de l'OS depuis le terminal.
 //!
-//! Usage : `cargo run --example set_stt_cloud_api_key -p wf-core`, puis
-//! coller la clé quand elle est demandée (la saisie n'est pas ré-affichée).
+//! Usage : `cargo run --example set_stt_cloud_api_key -p wf-core -- [fournisseur]`
+//! (`groq` par défaut), puis coller la clé quand elle est demandée (la
+//! saisie n'est pas ré-affichée).
 
 use std::io::{self, Write};
 
 fn main() {
-    print!("Clé API (backend STT cloud) : ");
+    let provider = std::env::args().nth(1).unwrap_or_else(|| "groq".to_string());
+    print!("Clé API pour « {provider} » : ");
     io::stdout().flush().ok();
 
     // Désactive l'écho du terminal le temps de la saisie, sur les systèmes qui
@@ -34,10 +36,10 @@ fn main() {
         std::process::exit(1);
     }
 
-    wf_core::keyring::set_stt_cloud_api_key(key).unwrap_or_else(|err| {
+    wf_core::keyring::set_stt_cloud_api_key(&provider, key).unwrap_or_else(|err| {
         eprintln!("erreur : {err}");
         std::process::exit(1);
     });
 
-    println!("Clé enregistrée dans le trousseau de l'OS.");
+    println!("Clé enregistrée dans le trousseau de l'OS pour « {provider} ».");
 }

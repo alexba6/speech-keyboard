@@ -36,6 +36,17 @@
      dictée. Même teinte que `tray-preparing.png`. */
   --prep: #3b82f6;
 
+  /* Rampe séquentielle du calendrier d'activité (page Statistiques) :
+     teinte unique, luminance strictement croissante, prolongeant --ok
+     plutôt qu'introduisant un vert de plus. Validée (lightness band,
+     chroma, contraste au palier le plus sombre) plutôt que choisie à l'œil. */
+  --m0: #212c2d;
+  --m1: #215a3c;
+  --m2: #277f52;
+  --m3: #2ea564;
+  --m4: #45cc78;
+  --m5: #86eba9;
+
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: ui-monospace, "SFMono-Regular", "IBM Plex Mono", Menlo, Consolas, monospace;
   --radius: 10px;
@@ -320,6 +331,13 @@ body {
 }
 
 .pane {
+  /* Sans plafond, une carte ou une ligne de réglage s'étire d'un bord à
+     l'autre de la fenêtre en plein écran — des libellés à gauche, un
+     contrôle très loin à droite, un calendrier qui s'élargit pour
+     s'élargir. Centré plutôt qu'aligné à gauche : la barre latérale fixe
+     à gauche ferait sinon lire le contenu comme décentré vers la droite. */
+  max-width: 1040px;
+  margin: 0 auto;
   animation: pane-in 180ms ease;
 }
 
@@ -502,6 +520,11 @@ button:focus-visible {
 
 .mono {
   font-family: var(--mono);
+}
+
+/* Juste de quoi porter un symbole de devise, à côté du champ de tarif. */
+.w-xs {
+  width: 48px;
 }
 
 .w-sm {
@@ -883,6 +906,148 @@ button:focus-visible {
   white-space: nowrap;
 }
 
+/* ---------- fournisseurs cloud (cartes) ----------
+
+   Une grille de cartes plutôt qu'une liste : le logo est ici l'élément
+   qu'on reconnaît en premier, et il demande de la place à côté du texte,
+   pas devant lui. Les modèles locaux gardent leur liste en lignes
+   (`.model`) — eux se comparent sur des chiffres alignés, pas sur une
+   image. */
+
+.provider-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+  padding: 14px 16px;
+}
+
+.provider {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background 140ms ease;
+}
+
+.provider:hover {
+  border-color: var(--border-strong);
+}
+
+.provider:focus-visible {
+  outline: 2px solid var(--prep);
+  outline-offset: 2px;
+}
+
+.provider.on {
+  border-color: color-mix(in srgb, var(--ok) 55%, transparent);
+  background: color-mix(in srgb, var(--ok) 8%, var(--surface-2));
+}
+
+.provider-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--surface-3);
+  color: var(--text-mute);
+  transition:
+    color 140ms ease,
+    background 140ms ease;
+}
+
+.provider-logo svg {
+  width: 17px;
+  height: 17px;
+}
+
+/* Le logo ne prend sa couleur de marque qu'une fois le fournisseur choisi :
+   au repos la grille reste monochrome, et c'est la sélection qui saute aux
+   yeux, pas le plus coloré des logos. */
+.provider.on .provider-logo {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.provider.on .provider-logo.groq {
+  color: #f43e01;
+}
+
+.provider-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.provider-note {
+  flex: 1;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-mute);
+}
+
+.provider-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.provider-price {
+  font-size: 10.5px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+/* ---------- pastilles de choix (modèles d'un fournisseur) ---------- */
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-mute);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background 140ms ease,
+    color 140ms ease;
+}
+
+.chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.chip.on {
+  border-color: color-mix(in srgb, var(--ok) 55%, transparent);
+  background: color-mix(in srgb, var(--ok) 10%, var(--surface-2));
+  color: var(--text);
+}
+
+.chip-price {
+  font-size: 10px;
+  color: var(--text-dim);
+}
+
 /* ---------- zone dangereuse ---------- */
 
 .card.danger {
@@ -1215,6 +1380,530 @@ button:focus-visible {
 
 .toast.error svg {
   stroke: var(--live-text);
+}
+
+/* ---------- statistiques ---------- */
+
+.stats-head {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 14px;
+}
+
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.kpi {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 13px 15px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.kpi-label {
+  font-size: 10.5px;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.kpi-val {
+  font-size: 24px;
+  font-weight: 620;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.kpi-unit {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-mute);
+  letter-spacing: 0;
+  margin-left: 4px;
+}
+
+.kpi-sub {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.kpi-accent .kpi-val {
+  color: var(--m5);
+}
+
+/* ---------- calendrier d'activité ---------- */
+
+.heat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.heat-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.heat-scroll {
+  overflow-x: auto;
+  padding: 16px 16px 8px;
+}
+
+.heat {
+  /* `width: fit-content` + `margin: auto` plutôt que `justify-content:
+     center` sur `.heat-scroll` : cette dernière approche est un piège
+     classique dès que le contenu déborde (le défilement clippe le début de
+     la grille au lieu de simplement scroller). En bloc et de la largeur de
+     son contenu, `.heat` se centre naturellement dans `.heat-scroll` quand
+     la grille tient tout entière (grande fenêtre, moins de 53 semaines
+     nécessaires), et la marge auto s'efface d'elle-même en dessous —
+     défilement normal, sans rien clipper. */
+  display: flex;
+  width: fit-content;
+  margin: 0 auto;
+  gap: 8px;
+}
+
+.heat-days {
+  display: grid;
+  grid-template-rows: repeat(7, 13px);
+  gap: 3px;
+  padding-top: 19px;
+  flex: none;
+}
+
+.heat-days span {
+  font-size: 9.5px;
+  color: var(--text-dim);
+  line-height: 13px;
+  text-align: right;
+  padding-right: 2px;
+}
+
+.heat-cols {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.heat-months {
+  display: flex;
+  height: 14px;
+  position: relative;
+  font-size: 9.5px;
+  color: var(--text-dim);
+}
+
+.heat-months span {
+  position: absolute;
+  top: 0;
+}
+
+.heat-grid {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(7, 13px);
+  gap: 3px;
+}
+
+.cell {
+  width: 13px;
+  height: 13px;
+  border-radius: 3px;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  background: var(--m0);
+  outline-offset: 1px;
+}
+
+.cell[data-lvl="0"] {
+  background: var(--m0);
+}
+.cell[data-lvl="1"] {
+  background: var(--m1);
+}
+.cell[data-lvl="2"] {
+  background: var(--m2);
+}
+.cell[data-lvl="3"] {
+  background: var(--m3);
+}
+.cell[data-lvl="4"] {
+  background: var(--m4);
+}
+.cell[data-lvl="5"] {
+  background: var(--m5);
+}
+
+.cell.void {
+  background: transparent;
+  cursor: default;
+}
+
+.cell:hover:not(.void) {
+  box-shadow: inset 0 0 0 1.5px var(--text);
+}
+
+.cell.sel {
+  box-shadow: inset 0 0 0 1.5px var(--text);
+}
+
+.cell.today {
+  box-shadow: inset 0 0 0 1.5px var(--m5);
+}
+
+.heat-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 4px 16px 14px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.heat-legend {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+}
+
+.heat-legend i {
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  display: block;
+}
+
+.heat-legend i[data-lvl="0"] {
+  background: var(--m0);
+}
+.heat-legend i[data-lvl="1"] {
+  background: var(--m1);
+}
+.heat-legend i[data-lvl="2"] {
+  background: var(--m2);
+}
+.heat-legend i[data-lvl="3"] {
+  background: var(--m3);
+}
+.heat-legend i[data-lvl="4"] {
+  background: var(--m4);
+}
+.heat-legend i[data-lvl="5"] {
+  background: var(--m5);
+}
+
+/* Infobulle maison plutôt que l'attribut `title` natif : son délai d'une
+   seconde rend le survol d'une grille de cases désagréable. */
+.heat-tip {
+  position: fixed;
+  z-index: 40;
+  pointer-events: none;
+  transform: translate(-50%, calc(-100% - 8px));
+  background: var(--surface-3);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+  box-shadow: 0 12px 28px -12px rgba(0, 0, 0, 0.9);
+}
+
+.heat-tip-date {
+  display: block;
+  color: var(--text-dim);
+  font-size: 10px;
+  margin-bottom: 2px;
+}
+
+/* ---------- tiroir de jour ----------
+
+   Un panneau sous la grille, pas une modale : la case cliquée reste visible
+   et cerclée, ce qu'une modale couperait. */
+
+.drawer {
+  margin: 0 16px 16px;
+  padding: 14px 15px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.drawer-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.drawer-date {
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+}
+
+.drawer-stats {
+  display: flex;
+  gap: 22px;
+  flex-wrap: wrap;
+}
+
+.drawer-stats > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.drawer-stat-label {
+  font-size: 9.5px;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.drawer-stat-val {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.drawer-ghost {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  line-height: 1.5;
+}
+
+/* ---------- rythme (barres) ---------- */
+
+.chart-block {
+  padding: 14px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.chart-block:first-child {
+  border-top: 0;
+}
+
+.chart-block-head {
+  margin-bottom: 10px;
+}
+
+.chart-block-head h4 {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-mute);
+}
+
+.bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 84px;
+  position: relative;
+}
+
+.bar-col {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.bar-fill {
+  display: block;
+  width: 100%;
+  min-height: 2px;
+  border-radius: 3px 3px 1px 1px;
+  background: var(--m3);
+}
+
+.bar-col.peak .bar-fill {
+  background: var(--m5);
+}
+
+.bar-col em {
+  font-style: normal;
+  font-size: 8.5px;
+  color: var(--text-dim);
+  text-align: center;
+  line-height: 1;
+}
+
+.bars-caption {
+  position: absolute;
+  top: -18px;
+  right: 0;
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+/* ---------- fiabilité ---------- */
+
+.reliability {
+  display: flex;
+  gap: 18px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  font-size: 12.5px;
+}
+
+.reliability-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-mute);
+}
+
+.reliability-item i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.reliability-item.ok i {
+  background: var(--ok);
+}
+.reliability-item.warn i {
+  background: var(--busy);
+}
+.reliability-item.live i {
+  background: var(--live);
+}
+
+/* ---------- répartition moteurs ---------- */
+
+.engine-split {
+  padding: 14px 16px 6px;
+}
+
+.engine-split-bar {
+  display: flex;
+  gap: 2px;
+  height: 10px;
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+/* Vert de marque pour le local (choix par défaut, gratuit), gris neutre
+   pour le cloud : une émphase délibérée, pas une paire catégorielle
+   validée séparément — voir StatsTab.tsx. */
+.engine-split-bar .local {
+  background: var(--m4);
+}
+
+.engine-split-bar .cloud {
+  background: var(--surface-3);
+}
+
+.engine-split-legend {
+  display: flex;
+  gap: 18px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  font-size: 11.5px;
+  color: var(--text-mute);
+}
+
+.engine-split-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.engine-split-legend i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex: none;
+}
+
+.engine-split-legend i.local {
+  background: var(--m4);
+}
+
+.engine-split-legend i.cloud {
+  background: var(--surface-3);
+}
+
+/* Le coût est une phrase, pas une entrée de légende : il se lit sous la
+   barre, au même rang que la réserve sur les dictées non tarifées qui peut
+   le suivre (`.drawer-ghost`). */
+.engine-split-cost {
+  margin: 12px 0 0;
+  font-size: 11.5px;
+  color: var(--text-mute);
+}
+
+.engine-split-cost b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.engine-split .drawer-ghost {
+  margin-top: 6px;
+}
+
+.model-perf {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+}
+
+.model-perf li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 16px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.model-perf li span:last-child {
+  color: var(--text-dim);
+  font-family: var(--mono);
+  flex: none;
+}
+
+/* ---------- records ---------- */
+
+.records {
+  margin: 0 0 16px;
+  padding: 13px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-dim);
+  line-height: 1.6;
 }
 
 /* ---------- états de chargement et d'erreur ---------- */

@@ -110,17 +110,61 @@ impl Default for LocalSttConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct CloudSttConfig {
-    /// Base d'une API compatible OpenAI `/audio/transcriptions`.
+    /// Fournisseur choisi dans le catalogue (`wf_stt::providers`), ou
+    /// `"custom"` pour une API quelconque décrite par [`Self::base_url`].
+    ///
+    /// `None` dans une configuration écrite avant l'existence du catalogue :
+    /// le fournisseur est alors déduit de l'URL déjà présente
+    /// (`wf_stt::providers::infer_from_base_url`), jamais imposé — une URL
+    /// non reconnue reste une URL personnalisée plutôt que d'être redirigée
+    /// en silence.
+    pub provider: Option<String>,
+    /// Base d'une API compatible OpenAI `/audio/transcriptions`. N'est
+    /// consultée que pour les fournisseurs qui n'imposent pas la leur (le
+    /// personnalisé, un serveur auto-hébergé) : ailleurs, c'est le catalogue
+    /// qui décide, et ce champ n'est qu'un résidu sans effet.
     pub base_url: String,
     pub model: String,
+    /// Tarif facturé par l'API, par minute d'audio envoyé, dans la devise
+    /// ci-dessous. Le moteur local n'a pas d'équivalent : gratuit n'est pas
+    /// un prix à zéro, c'est l'absence de facturation.
+    ///
+    /// Ce champ n'est **pas** rétroactif : chaque dictée fige le coût qu'il
+    /// a produit dans `stats_sessions.cost_micros` (voir
+    /// [`Self::price_micros_per_minute`]). Le corriger ne réécrit jamais le
+    /// passé.
+    pub price_per_minute: f64,
+    /// Symbole de devise, pour l'affichage seul — aucune conversion n'est
+    /// faite nulle part.
+    pub currency: String,
 }
 
 impl Default for CloudSttConfig {
     fn default() -> Self {
         Self {
+            provider: None,
             base_url: "https://api.groq.com/openai/v1".to_string(),
             model: "whisper-large-v3-turbo".to_string(),
+            price_per_minute: 0.006,
+            currency: "€".to_string(),
         }
+    }
+}
+
+impl CloudSttConfig {
+    /// Le tarif en micro-unités de devise (10⁻⁶ €) par minute — l'unité
+    /// entière dans laquelle les coûts sont stockés et sommés, choisie pour
+    /// que l'addition de milliers de dictées reste exacte, ce qu'une somme
+    /// de `f64` ne garantit pas.
+    ///
+    /// Un tarif négatif ou non fini est ramené à 0 : le fichier TOML est
+    /// éditable à la main, et une saisie absurde ne doit pas empoisonner les
+    /// métriques par un coût négatif.
+    pub fn price_micros_per_minute(&self) -> i64 {
+        if !self.price_per_minute.is_finite() || self.price_per_minute <= 0.0 {
+            return 0;
+        }
+        (self.price_per_minute * 1_000_000.0).round() as i64
     }
 }
 
@@ -332,6 +376,36 @@ mod tests {
         assert_eq!(config.ui.anchor, OverlayAnchor::TopRight);
         assert_eq!(config.ui.margin_px, 12);
         assert_eq!(config.ui.offset, None);
+    }
+
+    /// Une configuration écrite avant l'apparition du tarif cloud doit se
+    /// charger avec le tarif par défaut, et non échouer : `default` couvre
+    /// les champs absents, `deny_unknown_fields` n'est strict que dans
+    /// l'autre sens.
+    #[test]
+    fn a_config_without_a_cloud_price_falls_back_to_the_default_rate() {
+        let previous = r#"
+            [stt.cloud]
+            base_url = "https://api.groq.com/openai/v1"
+            model = "whisper-large-v3-turbo"
+        "#;
+        let config: Config = toml::from_str(previous).expect("désérialisation TOML");
+        assert_eq!(config.stt.cloud.price_per_minute, 0.006);
+        assert_eq!(config.stt.cloud.price_micros_per_minute(), 6_000);
+    }
+
+    /// Le fichier TOML est éditable à la main : un tarif absurde doit donner
+    /// un coût nul, jamais un coût négatif qui se propagerait dans toutes
+    /// les sommes des métriques.
+    #[test]
+    fn an_absurd_cloud_price_yields_no_cost_at_all() {
+        for price in [-1.0, f64::NAN, f64::INFINITY, 0.0] {
+            let cloud = CloudSttConfig {
+                price_per_minute: price,
+                ..CloudSttConfig::default()
+            };
+            assert_eq!(cloud.price_micros_per_minute(), 0, "tarif {price}");
+        }
     }
 
     #[test]
