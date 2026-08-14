@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -10,10 +9,10 @@ use whisper_rs::{
 };
 
 use wf_core::config::{LocalSttConfig, MAX_STT_THREADS};
-use wf_core::paths;
 
 use crate::engine::SttEngine;
 use crate::error::{SttError, SttResult};
+use crate::models::model_path;
 
 /// Fréquence d'échantillonnage attendue par le contrat `SttEngine` (PCM mono 16
 /// kHz). `wf-stt` ne dépend pas de `wf-audio` (graphe acyclique) : cette valeur
@@ -90,9 +89,15 @@ impl LocalWhisperEngine {
         Ok(Self {
             state: Arc::new(Mutex::new(state)),
             threads,
-            name: format!("whisper-local:{}", config.model),
+            name: engine_name(&config.model),
         })
     }
+}
+
+/// Format du nom de moteur local, partagé avec [`crate::engine_name`] qui
+/// doit pouvoir l'annoncer avant que le modèle ne soit chargé.
+pub(crate) fn engine_name(model: &str) -> String {
+    format!("whisper-local:{model}")
 }
 
 #[async_trait]
@@ -188,10 +193,6 @@ impl SttEngine for LocalWhisperEngine {
     }
 }
 
-fn model_path(model: &str) -> SttResult<PathBuf> {
-    Ok(paths::models_dir()?.join(format!("ggml-{model}.bin")))
-}
-
 fn rms(pcm: &[f32]) -> f32 {
     if pcm.is_empty() {
         return 0.0;
@@ -223,11 +224,5 @@ mod tests {
     fn rms_of_constant_signal_equals_its_amplitude() {
         let pcm = vec![0.5f32; 100];
         assert!((rms(&pcm) - 0.5).abs() < 1e-6);
-    }
-
-    #[test]
-    fn model_path_follows_the_ggml_naming_convention_used_by_fetch_model() {
-        let path = model_path("large-v3-turbo-q5_0").expect("chemin du modèle");
-        assert_eq!(path.file_name().unwrap(), "ggml-large-v3-turbo-q5_0.bin");
     }
 }

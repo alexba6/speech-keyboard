@@ -3,9 +3,12 @@ use std::path::PathBuf;
 #[derive(Debug, thiserror::Error)]
 pub enum SttError {
     #[error(
-        "modèle whisper « {model} » introuvable dans {path} : lancez `just fetch-model` pour le télécharger"
+        "modèle whisper « {model} » introuvable dans {path} : téléchargez-le depuis les réglages (Moteur → Modèle local)"
     )]
     ModelNotFound { model: String, path: PathBuf },
+
+    #[error("identifiant de modèle invalide : « {id} »")]
+    InvalidModelId { id: String },
 
     #[error("wf-core : {0}")]
     Core(#[from] wf_core::WfError),

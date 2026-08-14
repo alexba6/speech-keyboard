@@ -74,7 +74,16 @@ const AUTOSAVE_DELAY_MS = 400;
 
 type DaemonState = "idle" | "recording" | "transcribing";
 
-const STATE_LABELS: Record<DaemonState, string> = {
+/** État affiché par la pastille du pied de barre latérale. Ce n'est pas
+ * exactement l'état du daemon : tant que le moteur n'est pas chargé, aucune
+ * dictée n'est possible, et annoncer « Prêt » serait faux — c'est ce que
+ * disent les deux états supplémentaires, avec leur propre couleur (bleu),
+ * distincte du vert/rouge/orange de la dictée. */
+type PillState = DaemonState | "preparing" | "unavailable";
+
+const STATE_LABELS: Record<PillState, string> = {
+  preparing: "Préparation…",
+  unavailable: "Moteur indisponible",
   idle: "Prêt",
   recording: "Enregistrement",
   transcribing: "Transcription",
@@ -95,6 +104,7 @@ export function SettingsApp() {
   const [toast, setToast] = useState<{ message: string; tone: "ok" | "error" } | null>(null);
   const [confirm, setConfirm] = useState<ConfirmOptions | null>(null);
   const [daemonState, setDaemonState] = useState<DaemonState>("idle");
+  const [engineState, setEngineState] = useState<"loading" | "ready" | "failed">("loading");
   const [historyKey, setHistoryKey] = useState(0);
 
   const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -114,6 +124,21 @@ export function SettingsApp() {
       .catch((err) => setLoadError(String(err)));
   }, []);
 
+  // La barre écrit elle-même sa position dans le fichier de configuration
+  // quand on la déplace à la souris. Sans cette reprise, le formulaire
+  // garderait l'ancienne — et le prochain réglage modifié ici la réécrirait
+  // par-dessus, ramenant la barre d'où elle vient. `setConfig` seul, sans
+  // `patch` : il n'y a rien à réenregistrer, c'est déjà sur le disque.
+  useEffect(() => {
+    type Moved = Pick<Config["ui"], "anchor" | "monitor" | "offset">;
+    const unlisten = listen<Moved>("overlay-moved", ({ payload }) =>
+      setConfig((current) => current && { ...current, ui: { ...current.ui, ...payload } }),
+    );
+    return () => {
+      unlisten.then((stop) => stop());
+    };
+  }, []);
+
   // Ouverture ciblée depuis le menu de la zone de notification (`tray.rs`).
   useEffect(() => {
     const unlisten = listen<"settings" | "history">("open-tab", (event) =>
@@ -128,10 +153,27 @@ export function SettingsApp() {
   // réglages peut rester ouverte pendant une dictée, autant y voir ce qui se
   // passe sans revenir à la barre flottante.
   useEffect(() => {
-    const unlisten = listen<{ type: string; state?: DaemonState }>("wf-event", (event) => {
+    type Payload = {
+      type: string;
+      state?: DaemonState;
+      status?: { state: "loading" | "ready" | "failed" };
+    };
+    const unlisten = listen<Payload>("wf-event", (event) => {
       if (event.payload.type === "state_changed" && event.payload.state) {
         setDaemonState(event.payload.state);
       }
+      if (event.payload.type === "engine_status" && event.payload.status) {
+        setEngineState(event.payload.status.state);
+      }
+    });
+    // Instantané lu après l'abonnement, pour ne pas manquer un changement
+    // survenu pendant son enregistrement (cf. la même précaution dans
+    // `App.tsx`).
+    unlisten.then(() => {
+      api
+        .engineStatus()
+        .then((status) => setEngineState(status.state))
+        .catch(() => setEngineState("loading"));
     });
     return () => {
       unlisten.then((stop) => stop());
@@ -174,6 +216,15 @@ export function SettingsApp() {
 
   const current = PANES.find((entry) => entry.id === pane) ?? PANES[0];
 
+  // La disponibilité du moteur prime sur l'état de la session : sans moteur,
+  // il n'y a pas de dictée à décrire.
+  const pillState: PillState =
+    engineState === "ready"
+      ? daemonState
+      : engineState === "failed"
+        ? "unavailable"
+        : "preparing";
+
   function renderPane() {
     if (pane === "history") {
       return <HistoryTab key={historyKey} notify={notify} askConfirm={askConfirm} />;
@@ -200,7 +251,7 @@ export function SettingsApp() {
       case "audio":
         return <AudioSection {...props} />;
       case "engine":
-        return <EngineSection {...props} />;
+        return <EngineSection {...props} askConfirm={askConfirm} />;
       case "overlay":
         return <OverlaySection {...props} />;
       case "storage":
@@ -255,8 +306,8 @@ export function SettingsApp() {
 
         <div className="side-foot">
           <div className="state-line">
-            <span className={`state-pill ${daemonState}`} />
-            {STATE_LABELS[daemonState]}
+            <span className={`state-pill ${pillState}`} />
+            {STATE_LABELS[pillState]}
           </div>
         </div>
       </aside>

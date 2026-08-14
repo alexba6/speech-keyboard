@@ -31,6 +31,10 @@
   --live-text: #e8674f;
   --busy: #f59e0b;
   --ok: #22c55e;
+  /* Bleu réservé à « pas encore utilisable » (moteur en chargement ou en
+     échec) : la seule des quatre couleurs qui ne promette rien sur la
+     dictée. Même teinte que `tray-preparing.png`. */
+  --prep: #3b82f6;
 
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: ui-monospace, "SFMono-Regular", "IBM Plex Mono", Menlo, Consolas, monospace;
@@ -196,6 +200,38 @@ body {
 
 .state-pill.transcribing {
   background: var(--busy);
+}
+
+/* Quatrième couleur, réservée à ce qui précède toute dictée possible : le
+   vert dit « prêt », le rouge et l'orange décrivent une dictée en cours.
+   Même bleu que la pastille de la zone de notification (blue-500, cf.
+   icons/generate-tray-icons.py) : un état, une couleur, partout. */
+.state-pill.preparing,
+.state-pill.unavailable {
+  background: var(--prep);
+}
+
+.state-pill.preparing {
+  animation: pill-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes pill-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--prep) 45%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--prep) 0%, transparent);
+  }
+}
+
+/* Un échec n'est pas une attente : la pastille ne pulse pas, rien ne va
+   changer sans intervention. Elle reste bleue et non rouge — dans une
+   pastille sans texte, le rouge se lit « enregistrement en cours ». C'est le
+   bandeau de la carte Moteur, lui, qui passe au rouge : il porte le message
+   d'erreur à côté, la couleur n'y est plus ambiguë. */
+.state-pill.unavailable {
+  opacity: 0.7;
 }
 
 /* ---------- zone de contenu ---------- */
@@ -549,6 +585,16 @@ button:focus-visible {
   border-color: color-mix(in srgb, var(--busy) 28%, transparent);
 }
 
+/* Même bleu que la pastille de la barre latérale et de la zone de
+   notification pendant le chargement du moteur : `warn` (ambre) est déjà
+   pris par « le moteur transcrit », ça ne doit pas aussi vouloir dire
+   « le moteur charge ». */
+.badge.prep {
+  color: var(--prep);
+  background: color-mix(in srgb, var(--prep) 12%, transparent);
+  border-color: color-mix(in srgb, var(--prep) 28%, transparent);
+}
+
 .badge.neutral {
   color: var(--text-dim);
   background: var(--surface-2);
@@ -582,6 +628,259 @@ button:focus-visible {
   background: var(--surface-3);
   color: var(--text);
   font-weight: 500;
+}
+
+/* ---------- moteur et modèles locaux ----------
+
+   La liste des modèles ne suit pas la grille « label à gauche, contrôle à
+   droite » des autres réglages : choisir un modèle n'est pas régler une
+   valeur, c'est comparer des objets (taille, vitesse, qualité, présence sur
+   le disque). Chaque modèle occupe donc sa propre ligne cliquable. */
+
+.engine-strip {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 16px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.engine-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--text-dim);
+}
+
+.engine-dot.ready {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent);
+}
+
+/* Le pouls dit ce qu'aucun libellé ne dit aussi vite : ça travaille. Bleu
+   comme la pastille de la barre latérale et celle de la zone de
+   notification au même instant — l'orange, ici, voudrait dire « le moteur
+   transcrit ». */
+.engine-dot.loading,
+.engine-dot.pending {
+  background: var(--prep);
+  animation: engine-pulse 1.4s ease-in-out infinite;
+}
+
+.engine-dot.failed {
+  background: var(--live);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--live) 20%, transparent);
+}
+
+@keyframes engine-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--prep) 40%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--prep) 0%, transparent);
+  }
+}
+
+.engine-lines {
+  flex: 1;
+  min-width: 0;
+}
+
+.engine-title {
+  font-size: 12.5px;
+}
+
+.engine-facts,
+.engine-error {
+  font-size: 11px;
+  color: var(--text-dim);
+  margin-top: 3px;
+  line-height: 1.5;
+}
+
+.engine-error {
+  color: var(--live-text);
+}
+
+.model-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.model {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+
+.model:first-child {
+  border-top: 0;
+}
+
+.model:hover {
+  background: color-mix(in srgb, var(--surface-2) 60%, transparent);
+}
+
+.model.on {
+  background: color-mix(in srgb, var(--ok) 6%, transparent);
+}
+
+.model-radio {
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  flex: none;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.model.on .model-radio {
+  border-color: var(--ok);
+  box-shadow: inset 0 0 0 3px var(--ok);
+}
+
+.model-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.model-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.model-name {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.model-id {
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+.model-size {
+  font-size: 11px;
+  color: var(--text-mute);
+}
+
+.model-note {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  margin-top: 4px;
+  line-height: 1.5;
+}
+
+.model-meters {
+  display: flex;
+  gap: 18px;
+  margin-top: 7px;
+}
+
+.meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.meter-label {
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  margin-right: 3px;
+}
+
+.meter i {
+  width: 12px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--surface-3);
+}
+
+.meter i.on {
+  background: var(--text-mute);
+}
+
+.model-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 9px;
+}
+
+.model-progress span {
+  font-size: 10.5px;
+  color: var(--text-mute);
+  white-space: nowrap;
+}
+
+.bar {
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+
+.bar i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--ok);
+  transition: width 200ms linear;
+}
+
+/* Sans `Content-Length`, aucune largeur n'est juste : une bande qui glisse
+   dit « ça avance » sans prétendre savoir jusqu'où. */
+.bar i:not([style]) {
+  width: 30%;
+  animation: bar-slide 1.2s ease-in-out infinite;
+}
+
+@keyframes bar-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(333%);
+  }
+}
+
+.model-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+}
+
+.model-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+.model-foot .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ---------- zone dangereuse ---------- */

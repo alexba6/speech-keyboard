@@ -23,7 +23,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, mpsc, Mutex};
 use tracing::{error, info, warn};
@@ -38,11 +38,16 @@ use wf_store::{NewSession, Store};
 use crate::clipboard::ClipboardHandle;
 use crate::DaemonResult;
 
-/// Dépendances partagées entre toutes les sessions (construites une seule fois
-/// au démarrage du daemon et gardé en RAM).
+/// Dépendances d'une session, résolues à son démarrage. Le moteur (chargé une
+/// fois et gardé en RAM) est capturé ici pour toute la durée de la session :
+/// s'il est remplacé à chaud entre-temps, la session en cours termine avec
+/// celui qu'elle a commencé.
 #[derive(Clone)]
 pub struct SessionDeps {
     pub engine: Arc<dyn SttEngine>,
+    /// Compteurs du moteur ci-dessus : c'est là que le débit constaté
+    /// affiché dans les réglages est mesuré.
+    pub stats: crate::engine::SharedStats,
     pub post_processor: Arc<dyn PostProcessor>,
     pub clipboard: Option<ClipboardHandle>,
     pub store: Store,
@@ -96,10 +101,7 @@ pub fn start(config: &Config, deps: SessionDeps) -> DaemonResult<SessionHandle> 
     let (segment_tx, segment_rx) = mpsc::channel::<Vec<Frame>>(16);
 
     let session_id = wf_store::new_id();
-    let created_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
+    let created_at = wf_core::unix_now();
     let audio_rel_path = config
         .storage
         .keep_audio
@@ -257,7 +259,21 @@ fn spawn_transcription_worker(
 
         while let Some(segment_frames) = segment_rx.recv().await {
             let pcm = flatten(&segment_frames);
-            match deps.engine.transcribe(&pcm, &language).await {
+            let audio_ms = (pcm.len() as u64 * 1000) / wf_audio::SAMPLE_RATE as u64;
+            let transcribe_started = Instant::now();
+            let outcome = deps.engine.transcribe(&pcm, &language).await;
+            if outcome.is_ok() {
+                // Alimente le facteur temps réel affiché dans les réglages :
+                // la seule mesure honnête de « ce modèle est-il assez rapide
+                // sur cette machine ? ». Les échecs sont exclus, leur durée
+                // ne dit rien du débit du moteur.
+                crate::engine::record_segment(
+                    &deps.stats,
+                    audio_ms,
+                    transcribe_started.elapsed().as_millis() as u64,
+                );
+            }
+            match outcome {
                 // Segment de silence pur : rien à ajouter.
                 Ok(text) if text.is_empty() => {}
                 Ok(text) => {

@@ -8,29 +8,45 @@ mod tray;
 
 use tauri::{Emitter, Manager};
 use wf_core::config::{Config, OverlayAnchor};
-use wf_core::events::Event;
+use wf_core::events::{DaemonState, EngineState, Event};
 use wf_ipc::protocol::Request;
 
 #[derive(serde::Serialize)]
 struct UiConfigDto {
-    anchor: &'static str,
+    /// Coin d'ancrage, sérialisé tel quel (`bottom_right`…) : la barre en
+    /// déduit de quel côté ouvrir son vumètre.
+    anchor: OverlayAnchor,
     beep: bool,
+    /// Le moteur est-il chargé et capable de transcrire ? La barre grise son
+    /// bouton tant que non. Renseigné ici plutôt que par une commande
+    /// séparée : c'est déjà l'instantané que la barre lit au montage, et il
+    /// est relu à chaque `config-changed`.
+    engine_ready: bool,
 }
 
-/// Lu par la barre flottante au montage pour savoir dans quel coin de la
+/// Lu par la barre flottante au montage pour savoir de quel côté de la
 /// fenêtre ancrer son contenu (voir `src/App.tsx`) — la fenêtre elle-même
-/// est déjà positionnée par `overlay::create_overlay_window`.
+/// est déjà positionnée par `overlay::create_overlay_window`. Ensuite, c'est
+/// l'événement `overlay-moved` qui l'annonce, à chaque dépose à la souris.
 #[tauri::command]
-fn ui_config() -> UiConfigDto {
+async fn ui_config(app: tauri::AppHandle) -> UiConfigDto {
     let config = Config::load_or_init().unwrap_or_default();
+
+    // Le daemon n'est publié qu'une fois `Daemon::init` terminé : avant ça,
+    // rien n'est prêt — ce que `false` dit exactement. Cloné pour ne pas
+    // garder l'emprunt sur l'état de l'application pendant l'await.
+    let daemon = app
+        .try_state::<wf_daemon::Daemon>()
+        .map(|daemon| daemon.inner().clone());
+    let engine_ready = match daemon {
+        Some(daemon) => daemon.engine_report().await.status.state == EngineState::Ready,
+        None => false,
+    };
+
     UiConfigDto {
-        anchor: match config.ui.anchor {
-            OverlayAnchor::TopLeft => "top-left",
-            OverlayAnchor::TopRight => "top-right",
-            OverlayAnchor::BottomLeft => "bottom-left",
-            OverlayAnchor::BottomRight => "bottom-right",
-        },
+        anchor: config.ui.anchor,
         beep: config.ui.beep,
+        engine_ready,
     }
 }
 
@@ -87,13 +103,20 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             ui_config,
             toggle,
+            overlay::overlay_drag_start,
+            overlay::overlay_drag_move,
+            overlay::overlay_drag_end,
             commands::get_settings,
             commands::save_settings,
             commands::list_input_devices,
             commands::api_key_status,
             commands::set_api_key,
-            commands::model_status,
+            commands::list_models,
+            commands::engine_status,
+            commands::reload_engine,
             commands::download_model,
+            commands::cancel_model_download,
+            commands::delete_model,
             commands::install_gnome_shortcut,
             commands::list_history,
             commands::delete_history_entry,
@@ -110,6 +133,8 @@ pub fn run() {
                 wf_core::paths::recordings_dir()?,
             )?;
             app.manage(store);
+            app.manage(commands::Downloads::default());
+            app.manage(overlay::Drag::default());
 
             // Sous GNOME, l'icône dépend de l'extension AppIndicator, pas
             // garantie sur toutes les distributions/DE. Son absence ne doit pas
@@ -162,13 +187,39 @@ async fn run_daemon(app_handle: tauri::AppHandle, tray: Option<tauri::tray::Tray
 
     app_handle.manage(daemon.clone());
 
+    // La pastille croise deux informations indépendantes : l'état de la
+    // session et la disponibilité du moteur. Elles arrivent par deux
+    // événements distincts, il faut donc garder les deux dernières valeurs
+    // connues plutôt que de déduire l'icône d'un seul événement.
+    let mut session_state = DaemonState::Idle;
+    let mut engine_state = EngineState::Loading;
+    let mut indicator = tray::Indicator::Loading;
+
     let mut events = daemon.subscribe();
     loop {
         match events.recv().await {
             Ok(event) => {
-                if let (Event::StateChanged { state }, Some(tray)) = (&event, &tray) {
-                    tray::update_icon(tray, *state);
+                match &event {
+                    Event::StateChanged { state } => session_state = *state,
+                    Event::EngineStatus { status } => engine_state = status.state,
+                    _ => {}
                 }
+                let next = match engine_state {
+                    EngineState::Ready => tray::Indicator::from_state(session_state),
+                    EngineState::Loading => tray::Indicator::Loading,
+                    EngineState::Failed => tray::Indicator::Unavailable,
+                };
+                // Comparé plutôt qu'appliqué à chaque fois : `rms_level`
+                // arrive une trentaine de fois par seconde pendant une
+                // dictée, et redessiner la pastille à ce rythme serait
+                // gratuit.
+                if next != indicator {
+                    indicator = next;
+                    if let Some(tray) = &tray {
+                        tray::update_icon(tray, indicator);
+                    }
+                }
+
                 let _ = app_handle.emit("wf-event", &event);
             }
             Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {

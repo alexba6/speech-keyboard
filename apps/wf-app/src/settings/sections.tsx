@@ -7,9 +7,13 @@
 
 import { useEffect, useState } from "react";
 import * as api from "./api";
-import type { Config, InputDevice, OverlayAnchor, SttBackend } from "./types";
+import { ModelPicker } from "./ModelPicker";
+import type { Config, InputDevice, OverlayAnchor, SttBackend, UiConfig } from "./types";
 import { Badge, Card, Row, Segmented, Switch } from "./ui";
 
+/** Coins nommés pour l'affichage de la position courante de la barre — elle
+ * ne se choisit plus ici (voir `positionLabel`), elle se déplace à la
+ * souris. */
 const ANCHOR_LABELS: Record<OverlayAnchor, string> = {
   top_left: "Haut gauche",
   top_right: "Haut droite",
@@ -17,14 +21,11 @@ const ANCHOR_LABELS: Record<OverlayAnchor, string> = {
   bottom_right: "Bas droite",
 };
 
-const MODEL_SUGGESTIONS = [
-  "large-v3-turbo-q5_0",
-  "medium",
-  "small-q5_1",
-  "small",
-  "base",
-  "tiny",
-];
+/** Miroir de `wf_core::config::MAX_STT_THREADS` : au-delà, whisper.cpp est
+ * limité par la mémoire et le daemon plafonne de lui-même. Sans ce
+ * maximum ici, le champ acceptait 16 et affichait un chiffre que le moteur
+ * n'utilisait pas. */
+const MAX_STT_THREADS = 8;
 
 const LANGUAGES = [
   { code: "fr", label: "Français" },
@@ -47,11 +48,13 @@ function NumberField({
   value,
   onChange,
   min = 0,
+  max,
   width = "w-sm",
 }: {
   value: number;
   onChange: (next: number) => void;
   min?: number;
+  max?: number;
   width?: string;
 }) {
   const [draft, setDraft] = useState(String(value));
@@ -64,12 +67,14 @@ function NumberField({
     <input
       type="number"
       min={min}
+      max={max}
       className={`${width} mono`}
       value={draft}
       onChange={(event) => {
         setDraft(event.target.value);
         const parsed = Number(event.target.value);
-        if (event.target.value !== "" && Number.isFinite(parsed) && parsed >= min) {
+        const inRange = parsed >= min && (max === undefined || parsed <= max);
+        if (event.target.value !== "" && Number.isFinite(parsed) && inRange) {
           onChange(parsed);
         }
       }}
@@ -184,12 +189,22 @@ export function AudioSection({ config, patch }: SectionProps) {
   );
 }
 
-export function EngineSection({ config, patch, notify }: SectionProps) {
+export function EngineSection({
+  config,
+  patch,
+  notify,
+  askConfirm,
+}: SectionProps & {
+  askConfirm: (options: {
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => void;
+  }) => void;
+}) {
   const [apiKeySet, setApiKeySet] = useState<boolean | null>(null);
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [editingKey, setEditingKey] = useState(false);
-  const [modelDownloaded, setModelDownloaded] = useState<boolean | null>(null);
-  const [downloading, setDownloading] = useState(false);
 
   useEffect(() => {
     api
@@ -197,22 +212,6 @@ export function EngineSection({ config, patch, notify }: SectionProps) {
       .then((status) => setApiKeySet(status.is_set))
       .catch(() => setApiKeySet(false));
   }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    setModelDownloaded(null);
-    api
-      .modelStatus(config.stt.local.model)
-      .then((status) => {
-        if (!cancelled) setModelDownloaded(status.downloaded);
-      })
-      .catch(() => {
-        if (!cancelled) setModelDownloaded(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [config.stt.local.model]);
 
   async function saveApiKey() {
     const key = apiKeyInput.trim();
@@ -225,19 +224,6 @@ export function EngineSection({ config, patch, notify }: SectionProps) {
       notify("Clé API enregistrée dans le trousseau.");
     } catch (err) {
       notify(`Échec de l'enregistrement de la clé : ${err}`, "error");
-    }
-  }
-
-  async function downloadModel() {
-    setDownloading(true);
-    try {
-      await api.downloadModel(config.stt.local.model);
-      setModelDownloaded(true);
-      notify("Modèle téléchargé.");
-    } catch (err) {
-      notify(`Échec du téléchargement : ${err}`, "error");
-    } finally {
-      setDownloading(false);
     }
   }
 
@@ -260,41 +246,24 @@ export function EngineSection({ config, patch, notify }: SectionProps) {
       </Card>
 
       {config.stt.backend === "local" && (
-        <Card title="Modèle local" description="whisper.cpp, exécuté sur ton processeur.">
+        <Card
+          title="Modèle local"
+          description="whisper.cpp, exécuté sur ton processeur. Choisir un modèle le charge aussitôt : la dictée suivante l'utilise, sans redémarrer l'application."
+        >
+          <ModelPicker
+            config={config}
+            patch={patch}
+            notify={notify}
+            askConfirm={askConfirm}
+          />
           <Row
-            label="Modèle"
-            hint="Les modèles plus gros transcrivent mieux mais demandent plus de mémoire."
+            label="Fils d'exécution"
+            hint={`Cœurs alloués à la transcription, ${MAX_STT_THREADS} au maximum : au-delà, le modèle est limité par la mémoire, pas par le processeur.`}
           >
-            <select
-              className="w-md mono"
-              value={config.stt.local.model}
-              onChange={(event) =>
-                patch({
-                  ...config,
-                  stt: { ...config.stt, local: { ...config.stt.local, model: event.target.value } },
-                })
-              }
-            >
-              {MODEL_SUGGESTIONS.map((model) => (
-                <option key={model} value={model}>
-                  {model}
-                </option>
-              ))}
-              {!MODEL_SUGGESTIONS.includes(config.stt.local.model) && (
-                <option value={config.stt.local.model}>{config.stt.local.model}</option>
-              )}
-            </select>
-            {modelDownloaded === true && <Badge tone="ok">téléchargé</Badge>}
-            {modelDownloaded === false && (
-              <button type="button" className="btn" onClick={downloadModel} disabled={downloading}>
-                {downloading ? "Téléchargement…" : "Télécharger"}
-              </button>
-            )}
-          </Row>
-          <Row label="Fils d'exécution" hint="Nombre de cœurs alloués à la transcription.">
             <NumberField
               value={config.stt.local.threads}
               min={1}
+              max={MAX_STT_THREADS}
               onChange={(threads) =>
                 patch({ ...config, stt: { ...config.stt, local: { ...config.stt.local, threads } } })
               }
@@ -383,6 +352,27 @@ export function EngineSection({ config, patch, notify }: SectionProps) {
   );
 }
 
+/** Décrit en toutes lettres où la barre se trouve. Sa position n'est plus
+ * un réglage qu'on choisit ici mais le résultat d'un geste (on l'attrape par
+ * son bouton micro et on la pose) : ces réglages en rendent compte, et
+ * offrent de la rapatrier si elle a fini quelque part d'introuvable — sur un
+ * écran débranché depuis, typiquement. */
+function positionLabel(ui: UiConfig): string {
+  const screen = ui.monitor ? `${ui.monitor} · ` : "";
+  if (!ui.offset) {
+    return `${screen}coin ${ANCHOR_LABELS[ui.anchor].toLowerCase()} · ${ui.margin_px} px des bords`;
+  }
+  const horizontal = ui.anchor.endsWith("right") ? "du bord droit" : "du bord gauche";
+  const vertical = ui.anchor.startsWith("bottom") ? "du bas" : "du haut";
+  return `${screen}${Math.round(ui.offset.x)} px ${horizontal} · ${Math.round(ui.offset.y)} px ${vertical}`;
+}
+
+/** La barre est-elle déjà à sa place d'origine ? Le bouton de rappel n'a
+ * alors rien à faire. */
+function isDefaultPosition(ui: UiConfig): boolean {
+  return ui.anchor === "bottom_right" && ui.offset === null && ui.monitor === null;
+}
+
 export function OverlaySection({ config, patch, notify }: SectionProps) {
   const [installing, setInstalling] = useState(false);
 
@@ -413,27 +403,28 @@ export function OverlaySection({ config, patch, notify }: SectionProps) {
             }
           />
         </Row>
-        <Row label="Coin de l'écran" hint="La barre s'ancre à ce coin, au-dessus des autres fenêtres.">
-          <select
-            className="w-md"
-            value={config.ui.anchor}
-            onChange={(event) =>
+        <Row
+          label="Position"
+          hint="Attrape le bouton micro et pose la barre où tu veux, sur n'importe quel écran. Relâchée près d'un bord, elle s'y aligne d'elle-même."
+        >
+          <Badge>{positionLabel(config.ui)}</Badge>
+          <button
+            type="button"
+            className="btn"
+            onClick={() =>
               patch({
                 ...config,
-                ui: { ...config.ui, anchor: event.target.value as OverlayAnchor },
+                ui: { ...config.ui, anchor: "bottom_right", monitor: null, offset: null },
               })
             }
+            disabled={isDefaultPosition(config.ui)}
           >
-            {(Object.keys(ANCHOR_LABELS) as OverlayAnchor[]).map((anchor) => (
-              <option key={anchor} value={anchor}>
-                {ANCHOR_LABELS[anchor]}
-              </option>
-            ))}
-          </select>
+            Replacer en bas à droite
+          </button>
         </Row>
         <Row
           label="Marge depuis le bord"
-          hint="Utile pour dégager un dock ou une barre de tâches."
+          hint="Distance à laquelle la barre se colle quand on la relâche près d'un bord. Utile pour dégager un dock ou une barre de tâches."
         >
           <NumberField
             value={config.ui.margin_px}

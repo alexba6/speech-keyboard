@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 """Génère les pastilles de la zone de notification (`tray-*.png`).
 
-Les trois icônes ne diffèrent que par leur couleur : les garder générées
+Les quatre icônes ne diffèrent que par leur couleur : les garder générées
 depuis une définition unique évite qu'elles divergent en taille ou en
 anticrénelage au fil des retouches.
 
 Correspondance état → couleur (cf. `src/tray.rs`) :
-    repos         vert   — prêt, rien en cours
+    préparation    bleu   — le moteur charge : la dictée n'est pas possible
+    repos          vert   — prêt, rien en cours
     enregistrement rouge  — le micro capte
-    transcription orange — le moteur travaille
+    transcription  orange — le moteur travaille
+
+Le bleu est la seule couleur qui ne dise pas « disponible » (vert) ni
+« en train de traiter ta voix » (rouge/orange) : elle est réservée à ce qui
+précède toute dictée possible.
 
 Usage : python3 generate-tray-icons.py
 """
@@ -19,6 +24,7 @@ from PIL import Image, ImageDraw
 
 # Teintes Tailwind (500), déjà la famille de couleurs du reste de l'app.
 COLORS = {
+    "preparing": (0x3B, 0x82, 0xF6),  # blue-500
     "idle": (0x22, 0xC5, 0x5E),  # green-500
     "recording": (0xEF, 0x44, 0x44),  # red-500
     "transcribing": (0xF5, 0x9E, 0x0B),  # amber-500

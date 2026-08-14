@@ -1,17 +1,21 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Anchor, UiConfig, WfEvent } from "./events";
+import type { Anchor, OverlayMoved, UiConfig, WfEvent } from "./events";
 import { beepEnd, beepStart } from "./beep";
 import "./App.css";
 
 /** Le bouton micro reste à une position fixe (bord gauche ou droit de la
  * fenêtre, centré verticalement) quel que soit l'état — seul le vumètre à
  * côté s'ouvre et se referme. Une position fixe est ce qui permet une région
- * XShape constante côté Rust (voir `src-tauri/src/overlay.rs`), calculée une
- * seule fois. */
+ * XShape simple côté Rust (voir `src-tauri/src/overlay.rs`), recalculée
+ * seulement quand la barre change de côté d'écran.
+ *
+ * Le côté suit le coin d'ancrage, donc la moitié d'écran où la barre a été
+ * posée : le vumètre s'ouvre toujours vers l'intérieur de l'écran, jamais
+ * vers le vide au-delà du bord. */
 function anchorSide(anchor: Anchor): "left" | "right" {
-  return anchor === "top-left" || anchor === "bottom-left" ? "left" : "right";
+  return anchor === "top_left" || anchor === "bottom_left" ? "left" : "right";
 }
 
 /** État visuel de la barre : les trois états du daemon, plus un état local
@@ -55,7 +59,12 @@ const PASTED_HOLD_MS = 1300;
 
 function App() {
   const [uiState, setUiStateValue] = useState<UiState>("idle");
-  const [anchor, setAnchor] = useState<Anchor>("bottom-right");
+  const [anchor, setAnchor] = useState<Anchor>("bottom_right");
+  /** Le moteur est-il chargé ? Faux au départ : au lancement, le modèle est
+   * toujours en cours de chargement (plusieurs secondes en local). Le bouton
+   * reste grisé et inerte jusqu'à ce que le daemon annonce qu'il est prêt —
+   * cliquer avant ne produisait qu'un refus silencieux. */
+  const [engineReady, setEngineReady] = useState(false);
   const beepEnabled = useRef(false);
   const pastedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // Miroir synchrone de `uiState` : les décisions prises à la réception d'un
@@ -99,9 +108,12 @@ function App() {
     });
   }
 
-  /** Pousse l'échantillon le plus récent à droite (contre le micro) et fait
-   * glisser les autres vers la gauche : le son « sort » du micro et s'en
-   * éloigne, comme la forme d'onde d'un mémo vocal. */
+  /** Pousse l'échantillon le plus récent en fin de tableau et fait glisser
+   * les autres vers le début : le son « sort » du micro et s'en éloigne,
+   * comme la forme d'onde d'un mémo vocal. C'est le CSS qui décide de quel
+   * côté cela tombe à l'écran — la fin du tableau est toujours rendue contre
+   * le micro, l'ordre d'affichage s'inversant avec le côté d'ancrage (voir
+   * `.wave-shell.side-left .wave` dans App.css). */
   function pushSample(rms: number) {
     pendingPeak.current = Math.max(pendingPeak.current, normalize(rms));
     framesSincePush.current += 1;
@@ -126,11 +138,99 @@ function App() {
     paintWave();
   }
 
+  // ---------- déplacement de la barre à la souris ----------
+  //
+  // Le bouton micro est le seul endroit cliquable de la fenêtre (région
+  // XShape, cf. src-tauri/src/overlay.rs) : c'est donc lui la poignée. Un
+  // appui devient un déplacement au-delà d'un seuil tenu côté Rust — en
+  // dessous, c'était un clic, et il bascule la dictée au relâchement.
+  //
+  // Le suivi se fait en coordonnées **écran** (`screenX`/`screenY`) : la
+  // fenêtre se déplaçant sous le pointeur, les coordonnées locales à la page
+  // ne bougent pratiquement pas pendant le geste et ne diraient rien.
+
+  /** Pointeur qui tient la barre ; `null` hors déplacement. */
+  const dragPointer = useRef<number | null>(null);
+  /** Dernière position connue du pointeur, en attente d'envoi. */
+  const dragTarget = useRef<{ x: number; y: number } | null>(null);
+  const dragFrame = useRef<number | undefined>(undefined);
+  /** Le seuil est-il franchi ? Renseigné par le backend, qui en est seul
+   * juge — le curseur passe alors en « main qui tient ». */
+  const [dragging, setDragging] = useState(false);
+
+  /** Envoie au plus une position par trame d'affichage : les événements
+   * `pointermove` arrivent bien plus vite que ce que l'œil (et le
+   * gestionnaire de fenêtres) peut suivre. */
+  function flushDrag() {
+    dragFrame.current = undefined;
+    const target = dragTarget.current;
+    if (!target || dragPointer.current === null) return;
+    invoke<boolean>("overlay_drag_move", { screenX: target.x, screenY: target.y })
+      .then((moved) => {
+        if (moved) setDragging(true);
+      })
+      .catch(() => {});
+  }
+
+  function onPointerDown(event: PointerEvent<HTMLButtonElement>) {
+    if (event.button !== 0 || dragPointer.current !== null) return;
+    dragPointer.current = event.pointerId;
+    // Capture du pointeur : pendant un geste rapide, il peut sortir du
+    // bouton avant que la fenêtre ne l'ait rattrapé. Sans capture, les
+    // `pointermove`/`pointerup` partiraient ailleurs et la barre resterait
+    // collée au curseur.
+    event.currentTarget.setPointerCapture(event.pointerId);
+    invoke("overlay_drag_start", { screenX: event.screenX, screenY: event.screenY }).catch(() => {});
+  }
+
+  function onPointerMove(event: PointerEvent<HTMLButtonElement>) {
+    if (dragPointer.current !== event.pointerId) return;
+    dragTarget.current = { x: event.screenX, y: event.screenY };
+    if (dragFrame.current === undefined) {
+      dragFrame.current = requestAnimationFrame(flushDrag);
+    }
+  }
+
+  async function onPointerUp(event: PointerEvent<HTMLButtonElement>) {
+    if (dragPointer.current !== event.pointerId) return;
+    dragPointer.current = null;
+    dragTarget.current = null;
+    if (dragFrame.current !== undefined) {
+      cancelAnimationFrame(dragFrame.current);
+      dragFrame.current = undefined;
+    }
+    setDragging(false);
+
+    // Un déplacement n'est pas un clic : la dictée ne doit pas basculer
+    // parce qu'on a rangé la barre ailleurs. C'est le backend qui tranche,
+    // et le basculement attend sa réponse — d'où l'absence de `onClick`.
+    const moved = await invoke<boolean>("overlay_drag_end").catch(() => false);
+    if (!moved && engineReady) {
+      invoke("toggle").catch(() => {});
+    }
+  }
+
   useEffect(() => {
-    invoke<UiConfig>("ui_config").then((config) => {
-      setAnchor(config.anchor);
-      beepEnabled.current = config.beep;
-    });
+    function loadUiConfig() {
+      invoke<UiConfig>("ui_config").then((config) => {
+        setAnchor(config.anchor);
+        beepEnabled.current = config.beep;
+        setEngineReady(config.engine_ready);
+      });
+    }
+
+    // La fenêtre de réglages annonce chaque enregistrement : sans ça, changer
+    // de coin d'ancrage déplaçait bien la fenêtre (côté natif) mais laissait
+    // son contenu aligné du côté opposé jusqu'au redémarrage.
+    const unlistenConfig = listen("config-changed", loadUiConfig);
+
+    // Le déplacement à la souris peut faire passer la barre d'une moitié
+    // d'écran à l'autre : le vumètre doit alors s'ouvrir de l'autre côté du
+    // micro. Le backend l'annonce plutôt que de faire relire la
+    // configuration, le côté définitif n'étant connu qu'au relâchement.
+    const unlistenMoved = listen<OverlayMoved>("overlay-moved", ({ payload }) =>
+      setAnchor(payload.anchor),
+    );
 
     const unlisten = listen<WfEvent>("wf-event", ({ payload }) => {
       switch (payload.type) {
@@ -172,11 +272,22 @@ function App() {
             beepEnd();
           }
           break;
+        case "engine_status":
+          setEngineReady(payload.status.state === "ready");
+          break;
       }
     });
 
+    // L'instantané est lu **après** l'abonnement : le moteur peut devenir
+    // prêt pendant l'enregistrement de l'écouteur (le backend cloud se
+    // construit instantanément), et l'ordre inverse laissait alors le bouton
+    // grisé pour de bon.
+    unlisten.then(loadUiConfig);
+
     return () => {
       unlisten.then((stop) => stop());
+      unlistenConfig.then((stop) => stop());
+      unlistenMoved.then((stop) => stop());
       clearTimeout(pastedTimer.current);
     };
   }, []);
@@ -198,11 +309,26 @@ function App() {
           ))}
         </span>
       </div>
+      {/* Le bouton reste actif au sens du DOM même quand le moteur n'est pas
+          prêt (`aria-disabled` plutôt que `disabled`) : un bouton désactivé
+          ne reçoit aucun événement de pointeur, et la barre aurait alors été
+          impossible à déplacer pendant les quelques secondes de chargement
+          du modèle. Le basculement, lui, reste refusé (voir `onPointerUp`). */}
       <button
         type="button"
-        aria-label="Basculer l'enregistrement"
-        className={`record-button side-${side} ui-${uiState}`}
-        onClick={() => invoke("toggle")}
+        aria-label={
+          engineReady
+            ? "Basculer l'enregistrement — glisser pour déplacer la barre"
+            : "Moteur de transcription en préparation — glisser pour déplacer la barre"
+        }
+        aria-disabled={!engineReady}
+        className={`record-button side-${side} ui-${uiState}${engineReady ? "" : " not-ready"}${
+          dragging ? " dragging" : ""
+        }`}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
       >
         <svg className="mic-icon" viewBox="0 0 24 24" aria-hidden="true">
           <rect className="mic-body" x="9" y="2.5" width="6" height="11" rx="3" />

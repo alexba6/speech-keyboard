@@ -139,6 +139,12 @@ impl Default for OutputConfig {
     }
 }
 
+/// Coin d'écran auquel la position de la barre est rapportée. Ce n'est plus
+/// un réglage choisi dans une liste mais une conséquence du geste : le
+/// glisser-déposer retient le coin le plus proche du bouton (voir
+/// [`UiConfig::offset`]). Le rapporter à un coin plutôt qu'à l'origine de
+/// l'écran est ce qui garde la barre « au même endroit » quand la résolution
+/// change — posée en bas à droite, elle y reste.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OverlayAnchor {
@@ -149,14 +155,65 @@ pub enum OverlayAnchor {
     BottomRight,
 }
 
+impl OverlayAnchor {
+    /// Le coin est-il sur le bord droit de l'écran ? Détermine aussi de quel
+    /// côté du bouton le vumètre s'ouvre : toujours vers l'intérieur.
+    pub fn is_right(self) -> bool {
+        matches!(self, Self::TopRight | Self::BottomRight)
+    }
+
+    pub fn is_bottom(self) -> bool {
+        matches!(self, Self::BottomLeft | Self::BottomRight)
+    }
+
+    pub fn from_sides(right: bool, bottom: bool) -> Self {
+        match (right, bottom) {
+            (false, false) => Self::TopLeft,
+            (true, false) => Self::TopRight,
+            (false, true) => Self::BottomLeft,
+            (true, true) => Self::BottomRight,
+        }
+    }
+}
+
+/// Distance du bouton micro au coin d'ancrage, en pixels logiques, mesurée
+/// vers l'intérieur de l'écran (toujours positive, quel que soit le coin).
+///
+/// C'est la position du **bouton**, pas celle de la fenêtre : la fenêtre fait
+/// 340px de large alors que seul le bouton (34px) est visible au repos, et
+/// c'est lui que l'utilisateur attrape et pose. La fenêtre s'en déduit selon
+/// le côté d'ancrage.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OverlayOffset {
+    pub x: f64,
+    pub y: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct UiConfig {
     pub overlay_enabled: bool,
+    /// Coin de référence de la position, mis à jour par le glisser-déposer.
     pub anchor: OverlayAnchor,
+    /// Marge par défaut depuis le bord, et marge d'aimantation : posée assez
+    /// près d'un bord (`overlay::SNAP_PX` côté application), la barre s'y
+    /// colle à cette distance exactement.
     pub margin_px: u32,
     /// Bip de début et de fin de session.
     pub beep: bool,
+    /// Écran sur lequel la barre a été posée, par son nom de sortie (ex.
+    /// « eDP-1 », « DP-3 »). Si cet écran n'est plus branché au démarrage, la
+    /// barre se pose au même endroit relatif sur l'écran principal — et
+    /// revient d'elle-même sur le sien dès qu'il réapparaît.
+    pub monitor: Option<String>,
+    // ⚠ Doit rester le dernier champ : sérialisé en table TOML (`[ui.offset]`),
+    // et une table ne peut pas précéder des valeurs simples dans la même
+    // section.
+    /// Position posée à la souris. `None` tant que la barre n'a jamais été
+    /// déplacée : elle se pose alors à `margin_px` des deux bords du coin
+    /// d'ancrage.
+    pub offset: Option<OverlayOffset>,
 }
 
 impl Default for UiConfig {
@@ -166,6 +223,8 @@ impl Default for UiConfig {
             anchor: OverlayAnchor::default(),
             margin_px: 24,
             beep: false,
+            monitor: None,
+            offset: None,
         }
     }
 }
@@ -238,6 +297,41 @@ mod tests {
         let serialized = toml::to_string_pretty(&config).expect("sérialisation TOML");
         let deserialized: Config = toml::from_str(&serialized).expect("désérialisation TOML");
         assert_eq!(config, deserialized);
+    }
+
+    /// La position posée à la souris est une table TOML (`[ui.offset]`), qui
+    /// ne peut pas précéder les valeurs simples de sa section : le test
+    /// attrape l'inversion de l'ordre des champs de `UiConfig`, qui ferait
+    /// échouer l'écriture du fichier au premier déplacement de la barre.
+    #[test]
+    fn a_dragged_overlay_position_round_trips_through_toml() {
+        let mut config = Config::default();
+        config.ui.anchor = OverlayAnchor::TopLeft;
+        config.ui.monitor = Some("DP-3".to_string());
+        config.ui.offset = Some(OverlayOffset { x: 412.0, y: 96.5 });
+
+        let serialized = toml::to_string_pretty(&config).expect("sérialisation TOML");
+        let deserialized: Config = toml::from_str(&serialized).expect("désérialisation TOML");
+        assert_eq!(config, deserialized);
+    }
+
+    /// Une configuration écrite par une version antérieure ne connaît ni
+    /// `monitor` ni `offset` : elle doit continuer à se charger (la barre
+    /// retrouve son coin, à la marge configurée), `deny_unknown_fields`
+    /// n'étant strict que dans l'autre sens.
+    #[test]
+    fn a_config_without_a_dragged_position_keeps_its_anchor() {
+        let previous = r#"
+            [ui]
+            overlay_enabled = true
+            anchor = "top_right"
+            margin_px = 12
+            beep = false
+        "#;
+        let config: Config = toml::from_str(previous).expect("désérialisation TOML");
+        assert_eq!(config.ui.anchor, OverlayAnchor::TopRight);
+        assert_eq!(config.ui.margin_px, 12);
+        assert_eq!(config.ui.offset, None);
     }
 
     #[test]

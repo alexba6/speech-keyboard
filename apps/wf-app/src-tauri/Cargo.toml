@@ -22,10 +22,14 @@ wf-core = { workspace = true }
 wf-ipc = { workspace = true }
 wf-daemon = { workspace = true }
 wf-audio = { workspace = true }
+wf-stt = { workspace = true }
 wf-store = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 reqwest = { workspace = true }
+# Téléchargement des modèles en flux (`bytes_stream`) : jusqu'à 1,6 Go par
+# fichier, à écrire au fur et à mesure et à afficher pendant.
+futures-util = { version = "0.3", default-features = false }
 base64 = "0.22"
 
 # Accès direct GTK/GDK pour les ajustements de fenêtre que l'API Tauri n'expose

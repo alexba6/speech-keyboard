@@ -14,6 +14,15 @@
 
 :root {
   color-scheme: light dark;
+  /* Retrait du bouton micro par rapport au bord de la fenêtre — **doit
+     rester synchronisé avec `BUTTON_INSET` dans src-tauri/src/overlay.rs**,
+     qui en déduit la position de la fenêtre et la région cliquable.
+
+     Le bouton dessine au-delà de son rectangle (ombre portée, agrandissement
+     au survol et pendant le déplacement) et la webview coupe net tout ce qui
+     dépasse de la fenêtre : collé au bord, il apparaissait rogné de quelques
+     pixels du côté du bord d'écran. */
+  --mic-inset: 8px;
   --paper: #ede9e0;
   --ink: #17211f;
   --live: #c2402b;
@@ -72,25 +81,88 @@ body,
     0 3px 10px rgba(0, 0, 0, 0.4);
   cursor: pointer;
   pointer-events: auto;
+  /* Le bouton est aussi la poignée qui déplace la barre (voir `onPointerDown`
+     dans App.tsx) : pendant le geste, rien ne doit être sélectionné, glissé
+     comme une image, ni interprété comme un défilement tactile. */
+  user-select: none;
+  -webkit-user-drag: none;
+  touch-action: none;
   transition:
     background-color 220ms ease,
     transform 120ms ease;
 }
 
-.record-button:hover {
+/* `:not(:disabled)` ne conviendrait plus : le bouton n'est jamais désactivé
+   au sens du DOM, pour rester attrapable pendant le chargement du modèle —
+   c'est `aria-disabled` qui porte l'indisponibilité. */
+.record-button:hover:not([aria-disabled="true"]) {
   transform: translateY(-50%) scale(1.06);
 }
 
-.record-button:active {
+.record-button:active:not([aria-disabled="true"]) {
   transform: translateY(-50%) scale(0.94);
 }
 
+/* Déplacement en cours : le bouton grossit légèrement et se détache, comme
+   soulevé du bureau. Doit venir après la règle `:active` (et la reprendre)
+   pour ne pas être écrasé par l'enfoncement du clic, qui est actif lui aussi
+   pendant tout le geste. */
+.record-button.dragging,
+.record-button.dragging:active {
+  transform: translateY(-50%) scale(1.12);
+  cursor: grabbing;
+  box-shadow:
+    0 0 0 1px rgba(237, 233, 224, 0.2),
+    0 8px 22px rgba(0, 0, 0, 0.55);
+}
+
+/* ---------- moteur pas encore prêt ----------
+
+   Tant que le modèle n'est pas chargé, la dictée est impossible : le daemon
+   refuse de démarrer une session. Le bouton doit le dire avant le clic, pas
+   après — il s'estompe, son micro passe au gris figé, et le clic ne bascule
+   rien (`aria-disabled` côté App.tsx). Le pouls lent distingue « ça arrive »
+   d'un bouton simplement mort.
+
+   Il reste en revanche parfaitement déplaçable : ranger la barre où on veut
+   n'a aucune raison d'attendre le chargement du modèle. D'où le curseur en
+   main ouverte plutôt qu'une flèche inerte. */
+.record-button.not-ready {
+  background: var(--ink);
+  cursor: grab;
+  animation: not-ready-pulse 2s ease-in-out infinite;
+}
+
+.record-button.not-ready .mic-icon {
+  stroke: var(--frozen);
+  opacity: 0.75;
+}
+
+@keyframes not-ready-pulse {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 0.78;
+  }
+}
+
+/* Le pouls n'est qu'un renfort : l'estompage seul suffit à dire
+   l'indisponibilité pour qui demande moins d'animation. */
+@media (prefers-reduced-motion: reduce) {
+  .record-button.not-ready {
+    animation: none;
+    opacity: 0.55;
+  }
+}
+
 .record-button.side-right {
-  right: 0;
+  right: var(--mic-inset);
 }
 
 .record-button.side-left {
-  left: 0;
+  left: var(--mic-inset);
 }
 
 .record-button.ui-recording {
@@ -207,7 +279,6 @@ body,
 .wave-shell {
   position: absolute;
   top: 50%;
-  transform: translate(20px, -50%);
   height: 34px;
   display: flex;
   align-items: center;
@@ -223,14 +294,35 @@ body,
     opacity 200ms ease;
 }
 
+/* Les deux côtés sont exactement symétriques : la pilule est arrondie du
+   côté opposé au micro, carrée du côté du micro, et **glisse de 20px sous
+   lui** — le bouton étant dessiné après elle dans le DOM, il la recouvre et
+   la pilule semble en sortir, sans couture ni écart. C'est ce décalage qui
+   doit changer de signe avec le côté : appliqué en dur vers la droite, il
+   creusait un écart de 20px entre le micro et la pilule au lieu de les faire
+   fondre l'un dans l'autre.
+
+   Le `-50%` vertical fait partie du même `transform` (il centre la pilule sur
+   `top: 50%`) : les deux règles doivent donc le reprendre. */
 .wave-shell.side-right {
-  right: 34px;
+  right: calc(34px + var(--mic-inset));
   border-radius: 999px 0 0 999px;
+  transform: translate(20px, -50%);
 }
 
 .wave-shell.side-left {
-  left: 34px;
+  left: calc(34px + var(--mic-inset));
   border-radius: 0 999px 999px 0;
+  transform: translate(-20px, -50%);
+}
+
+/* L'échantillon le plus récent est le dernier du DOM : il doit toujours être
+   celui qui touche le micro, l'onde s'en éloignant au fil du temps. Micro à
+   droite, il va donc à droite (ordre naturel) ; micro à gauche, l'ordre
+   s'inverse — sans quoi l'onde défilerait à rebours, en entrant dans le
+   micro au lieu d'en sortir. */
+.wave-shell.side-left .wave {
+  flex-direction: row-reverse;
 }
 
 /* Ouverte pendant la capture ET la transcription : l'onde figée montre le
@@ -243,6 +335,10 @@ body,
   opacity: 1;
 }
 
+/* `flex-end` désigne la fin de l'axe principal, donc le côté du micro dans
+   les deux orientations (l'axe s'inversant avec `row-reverse` ci-dessus) :
+   les barres restent tassées contre le micro tant qu'il n'y en a pas assez
+   pour remplir la pilule. */
 .wave {
   display: flex;
   align-items: center;
@@ -256,7 +352,7 @@ body,
 
 /* Barres centrées sur la ligne médiane (`transform-origin` par défaut au
    centre) : elles poussent symétriquement de part et d'autre, la forme d'un
-   mémo vocal. La plus récente est celle de droite, contre le micro. */
+   mémo vocal. La plus récente est toujours celle qui touche le micro. */
 .wave-bar {
   flex: none;
   width: 3px;

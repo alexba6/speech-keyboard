@@ -131,6 +131,40 @@ impl Store {
         .await
     }
 
+    /// Supprime les sessions antérieures à `cutoff` (horodatage Unix en
+    /// secondes) et leurs fichiers audio. Rend le nombre de sessions
+    /// supprimées, pour que l'appelant puisse ne journaliser qu'un ménage
+    /// effectif.
+    ///
+    /// C'est l'application de `storage.retention_days` : les fichiers audio
+    /// sont supprimés dans la même opération que les lignes, sans quoi le
+    /// disque continuerait de grossir alors que l'historique, lui, s'allège.
+    pub async fn purge_older_than(&self, cutoff: i64) -> StoreResult<usize> {
+        let conn = Arc::clone(&self.conn);
+        let recordings_dir = self.recordings_dir.clone();
+        run_blocking(move || {
+            let conn = lock(&conn);
+            let audio_paths: Vec<String> = {
+                let mut stmt =
+                    conn.prepare("SELECT audio_path FROM sessions WHERE created_at < ?1")?;
+                let rows = stmt.query_map(rusqlite::params![cutoff], |row| {
+                    row.get::<_, Option<String>>(0)
+                })?;
+                rows.filter_map(Result::transpose)
+                    .collect::<Result<_, _>>()?
+            };
+            let deleted = conn.execute(
+                "DELETE FROM sessions WHERE created_at < ?1",
+                rusqlite::params![cutoff],
+            )?;
+            for rel_path in audio_paths {
+                remove_if_exists(&recordings_dir.join(rel_path))?;
+            }
+            Ok(deleted)
+        })
+        .await
+    }
+
     /// Effacement total : toutes les lignes **et** tout le contenu du
     /// répertoire des enregistrements (pas seulement les fichiers référencés
     /// en base, pour ne jamais laisser de fichier orphelin même après un

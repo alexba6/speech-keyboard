@@ -45,9 +45,15 @@ impl CloudSttEngine {
             client,
             base_url: config.base_url.trim_end_matches('/').to_string(),
             model: config.model.clone(),
-            name: format!("cloud:{}", config.model),
+            name: engine_name(&config.model),
         })
     }
+}
+
+/// Format du nom de moteur cloud, partagé avec [`crate::engine_name`] qui
+/// doit pouvoir l'annoncer avant que le moteur ne soit construit.
+pub(crate) fn engine_name(model: &str) -> String {
+    format!("cloud:{model}")
 }
 
 #[async_trait]
