@@ -1,0 +1,15 @@
+[package]
+name = "wf-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "speech-keyboard-cli"
+path = "src/main.rs"
+
+[dependencies]
+wf-core = { workspace = true }
+wf-ipc = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true }

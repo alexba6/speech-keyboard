@@ -1,0 +1,111 @@
+name: Release
+
+# Publie une Release GitHub (brouillon) avec le .deb et l'AppImage dès qu'un
+# tag `vX.Y.Z` est poussé. `workflow_dispatch` permet de déclencher un build
+# de vérification sans publier quoi que ce soit.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write # nécessaire pour créer la Release et y attacher les paquets
+
+jobs:
+  linux:
+    # Volontairement 22.04 et non 24.04 : la glibc du runner fixe la version
+    # MINIMALE des distributions cibles. Un binaire construit sur 22.04
+    # tourne sur 22.04 et 24.04 ; l'inverse est faux.
+    runs-on: ubuntu-22.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Mêmes paquets que la cible `deps-linux` du justfile : cpal
+      # (libasound2), whisper-rs (cmake/clang, et libc6-dev-i386 pour un bug
+      # connu de bindgen sur Ubuntu), Tauri v2 (webkit2gtk) et la pastille de
+      # zone de notification (appindicator).
+      - name: Dépendances système
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev pkg-config build-essential \
+            cmake clang libclang-dev libc6-dev-i386 \
+            libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # whisper.cpp est long à compiler : sans ce cache, chaque build repart
+      # de zéro (~10 min de plus).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/wf-app/pnpm-lock.yaml
+
+      - name: Dépendances front
+        working-directory: apps/wf-app
+        run: pnpm install --frozen-lockfile
+
+      - name: Vérifications
+        run: |
+          cargo test --workspace
+          cd apps/wf-app && pnpm exec tsc --noEmit
+
+      # Le raccourci clavier GNOME installé depuis les réglages exécute
+      # `speech-keyboard-cli toggle` : ce binaire doit donc être dans le paquet, alors que
+      # `tauri build` ne construit que l'application. Il est repris par
+      # `bundle.linux.deb.files` (tauri.conf.json).
+      - name: Construire wf-cli
+        run: cargo build --release -p wf-cli
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: apps/wf-app
+          # Vide hors d'un tag : `tauri-action` se contente alors de
+          # construire, sans créer de Release. Sans cette condition, un
+          # lancement manuel depuis `main` publierait une release taguée
+          # « main », puisque `github.ref_name` vaut le nom de la branche.
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+          releaseName: ${{ startsWith(github.ref, 'refs/tags/') && format('Speech Keyboard {0}', github.ref_name) || '' }}
+          # Brouillon : tu relis et publies à la main. Le modèle Whisper
+          # (~1 Go) n'est pas empaqueté, il se télécharge au premier
+          # lancement depuis les réglages.
+          releaseDraft: true
+          releaseBody: |
+            Installation sur Debian/Ubuntu :
+
+            ```
+            sudo apt install ./speech-keyboard_VERSION_amd64.deb
+            ```
+
+            Puis, pour démarrer automatiquement à l'ouverture de session,
+            voir `packaging/README.md` (service systemd utilisateur).
+
+            Au premier lancement : ouvrir les réglages depuis la pastille de
+            la zone de notification, choisir le moteur, et télécharger le
+            modèle local (~1 Go) ou saisir une clé API.
+          args: --bundles deb,appimage
+
+      # Toujours déposés sur la page du run, y compris hors tag : c'est ce
+      # qui permet de récupérer un paquet pour tester sans publier de
+      # version. GitHub les conserve 90 jours par défaut.
+      - name: Déposer les paquets en artefacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: speech-keyboard-linux
+          if-no-files-found: error
+          path: |
+            target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
