@@ -27,6 +27,8 @@ pub struct ModelInfo {
     /// Identifiant ggml, tel qu'il apparaît dans le nom de fichier
     /// (`ggml-<id>.bin`) et dans `stt.local.model`.
     pub id: &'static str,
+    /// Empreinte SHA-256 du fichier, vérifiée après téléchargement.
+    pub sha256: &'static str,
     /// Nom lisible, sans le détail de la quantification.
     pub label: &'static str,
     /// Taille approximative du fichier à télécharger. Indicative : dès que
@@ -55,6 +57,7 @@ pub struct ModelInfo {
 pub const CATALOG: &[ModelInfo] = &[
     ModelInfo {
         id: "tiny-q5_1",
+        sha256: "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7",
         label: "Tiny",
         download_bytes: 31 * MIB,
         speed: 5,
@@ -64,6 +67,7 @@ pub const CATALOG: &[ModelInfo] = &[
     },
     ModelInfo {
         id: "base-q5_1",
+        sha256: "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898",
         label: "Base",
         download_bytes: 57 * MIB,
         speed: 5,
@@ -73,6 +77,7 @@ pub const CATALOG: &[ModelInfo] = &[
     },
     ModelInfo {
         id: "small-q5_1",
+        sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
         label: "Small",
         download_bytes: 181 * MIB,
         speed: 4,
@@ -82,6 +87,7 @@ pub const CATALOG: &[ModelInfo] = &[
     },
     ModelInfo {
         id: "medium-q5_0",
+        sha256: "19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f",
         label: "Medium",
         download_bytes: 514 * MIB,
         speed: 2,
@@ -91,6 +97,7 @@ pub const CATALOG: &[ModelInfo] = &[
     },
     ModelInfo {
         id: "large-v3-turbo-q5_0",
+        sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
         label: "Large v3 Turbo",
         download_bytes: 547 * MIB,
         speed: 3,
@@ -100,6 +107,7 @@ pub const CATALOG: &[ModelInfo] = &[
     },
     ModelInfo {
         id: "large-v3-turbo",
+        sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
         label: "Large v3 Turbo (non quantifié)",
         download_bytes: 1620 * MIB,
         speed: 3,
@@ -109,6 +117,7 @@ pub const CATALOG: &[ModelInfo] = &[
     },
     ModelInfo {
         id: "large-v3-q5_0",
+        sha256: "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1",
         label: "Large v3",
         download_bytes: 1080 * MIB,
         speed: 1,
@@ -196,6 +205,7 @@ mod tests {
                 "identifiant dupliqué : {}",
                 model.id
             );
+            assert_eq!(model.sha256.len(), 64);
             assert!((1..=5).contains(&model.speed));
             assert!((1..=5).contains(&model.accuracy));
         }

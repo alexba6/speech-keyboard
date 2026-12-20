@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use futures_util::StreamExt;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use tauri::Emitter;
 use tokio::io::AsyncWriteExt;
 
@@ -492,6 +493,7 @@ async fn stream_to_file(
 
     let mut stream = response.bytes_stream();
     let mut received_bytes = 0u64;
+    let mut hasher = Sha256::new();
     let mut last_progress = Instant::now() - PROGRESS_INTERVAL;
     let emit = |received_bytes| {
         let _ = app.emit(
@@ -513,6 +515,7 @@ async fn stream_to_file(
                 if let Err(err) = file.write_all(&chunk).await {
                     break Err(err.to_string());
                 }
+                hasher.update(&chunk);
                 received_bytes += chunk.len() as u64;
                 if last_progress.elapsed() >= PROGRESS_INTERVAL {
                     last_progress = Instant::now();
@@ -531,6 +534,11 @@ async fn stream_to_file(
     }
     drop(file);
 
+    let result = match result {
+        Ok(true) => verify_checksum(model, &hasher.finalize()).map(|()| true),
+        other => other,
+    };
+
     match result {
         Ok(true) => {
             tokio::fs::rename(&tmp_dest, dest)
@@ -544,6 +552,25 @@ async fn stream_to_file(
             let _ = tokio::fs::remove_file(&tmp_dest).await;
             outcome
         }
+    }
+}
+
+/// Compare l'empreinte du fichier reçu à celle du catalogue. Un modèle est lu
+/// par du code natif (whisper.cpp) : un fichier altéré ou tronqué ne doit
+/// jamais y arriver. Un modèle hors catalogue n'a pas d'empreinte connue, il
+/// est accepté avec un avertissement.
+fn verify_checksum(model: &str, digest: &[u8]) -> Result<(), String> {
+    let Some(info) = wf_stt::models::find(model) else {
+        tracing::warn!(model, "modèle hors catalogue : intégrité non vérifiée");
+        return Ok(());
+    };
+    let actual: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    if actual == info.sha256 {
+        Ok(())
+    } else {
+        Err(format!(
+            "empreinte SHA-256 inattendue pour « {model} » : fichier supprimé, réessayez"
+        ))
     }
 }
 
@@ -607,6 +634,13 @@ mod tests {
             load_ms: Some(1),
             message: None,
         }
+    }
+
+    #[test]
+    fn a_model_that_does_not_match_its_checksum_is_rejected() {
+        assert!(verify_checksum("tiny-q5_1", &Sha256::digest(b"autre fichier")).is_err());
+        // Hors catalogue : pas d'empreinte connue, accepté avec avertissement.
+        assert!(verify_checksum("tiny.en", &Sha256::digest(b"autre fichier")).is_ok());
     }
 
     #[test]
@@ -706,16 +740,16 @@ pub async fn clear_history(store: tauri::State<'_, Store>) -> Result<(), String>
     store.clear_all().await.map_err(|err| err.to_string())
 }
 
-/// Contenu WAV encodé en base64, pour un `<audio src="data:...">` côté
-/// frontend — évite d'avoir à exposer le répertoire des enregistrements via
-/// le protocole d'assets Tauri et sa configuration de portée.
+/// Audio d'une session, encodé en base64. Le frontend désigne une session et
+/// jamais un chemin : il ne peut lire aucun autre fichier.
 #[tauri::command]
-pub async fn read_audio(store: tauri::State<'_, Store>, audio_path: String) -> Result<String, String> {
-    let full_path = store.recordings_dir().join(&audio_path);
-    let bytes = tokio::fs::read(&full_path)
+pub async fn read_audio(store: tauri::State<'_, Store>, id: String) -> Result<String, String> {
+    store
+        .read_session_audio(&id)
         .await
-        .map_err(|err| err.to_string())?;
-    Ok(STANDARD.encode(bytes))
+        .map_err(|err| err.to_string())?
+        .map(|bytes| STANDARD.encode(bytes))
+        .ok_or_else(|| "aucun audio pour cette dictée".to_string())
 }
 
 // ---------- Métriques (mémoire longue de l'usage, table `stats_sessions`) ----------

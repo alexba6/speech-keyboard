@@ -36,7 +36,7 @@ export const listHistory = (limit: number, offset: number) =>
   invoke<SessionRecord[]>("list_history", { limit, offset });
 export const deleteHistoryEntry = (id: string) => invoke<void>("delete_history_entry", { id });
 export const clearHistory = () => invoke<void>("clear_history");
-export const readAudio = (audioPath: string) => invoke<string>("read_audio", { audioPath });
+export const readAudio = (id: string) => invoke<string>("read_audio", { id });
 export const statsOverview = (range: StatsRangeId) =>
   invoke<StatsOverview>("stats_overview", { range });
 export const statsCalendar = (from: string, to: string) =>

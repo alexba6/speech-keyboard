@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use rusqlite::{Connection, OptionalExtension};
+use wf_core::paths::{create_private_dir, restrict_file};
 
 pub use error::{StoreError, StoreResult};
 pub use models::{NewSession, NewStatsSession, SessionOutcome, SessionRecord};
@@ -49,17 +50,25 @@ impl Store {
     /// existe.
     pub fn open(database_path: &Path, recordings_dir: PathBuf) -> StoreResult<Self> {
         if let Some(parent) = database_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| StoreError::Io {
+            create_private_dir(parent).map_err(|source| StoreError::Io {
                 path: parent.to_path_buf(),
                 source,
             })?;
         }
-        std::fs::create_dir_all(&recordings_dir).map_err(|source| StoreError::Io {
+        create_private_dir(&recordings_dir).map_err(|source| StoreError::Io {
             path: recordings_dir.clone(),
             source,
         })?;
 
         let conn = Connection::open(database_path)?;
+        // Après le premier accès (le fichier existe alors) et avant toute
+        // écriture : SQLite donne aux fichiers `-wal` et `-shm` les droits de
+        // la base.
+        conn.pragma_query_value(None, "user_version", |_| Ok(()))?;
+        restrict_file(database_path).map_err(|source| StoreError::Io {
+            path: database_path.to_path_buf(),
+            source,
+        })?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         migrate(&conn)?;
 
@@ -471,9 +480,7 @@ impl Store {
 
     /// Export CSV de toutes les lignes de statistiques, dans l'ordre
     /// chronologique — pour l'utilisateur qui veut ses propres chiffres hors
-    /// de l'application. Aucune colonne de contenu à échapper spécialement
-    /// (voir [`NewStatsSession`]), mais l'échappement générique reste
-    /// correct par construction si ça change un jour.
+    /// de l'application.
     pub async fn export_stats_csv(&self) -> StoreResult<String> {
         let conn = Arc::clone(&self.conn);
         run_blocking(move || {
@@ -520,7 +527,7 @@ impl Store {
                         .map(|price| price.to_string())
                         .unwrap_or_default(),
                 ];
-                Ok(fields.as_slice().join(","))
+                Ok(fields.map(|field| csv_field(&field)).join(","))
             })?;
             for line in rows {
                 csv.push_str(&line?);
@@ -542,6 +549,37 @@ impl Store {
             )?;
             let rows = stmt.query_map(rusqlite::params![limit, offset], row_to_record)?;
             rows.collect::<Result<Vec<_>, _>>().map_err(StoreError::from)
+        })
+        .await
+    }
+
+    /// Contenu du fichier audio d'une session, `None` si la session est
+    /// inconnue ou sans audio. Le chemin vient toujours de la base, jamais de
+    /// l'appelant, et doit être un simple nom de fichier du répertoire des
+    /// enregistrements.
+    pub async fn read_session_audio(&self, id: &str) -> StoreResult<Option<Vec<u8>>> {
+        let conn = Arc::clone(&self.conn);
+        let recordings_dir = self.recordings_dir.clone();
+        let id = id.to_string();
+        run_blocking(move || {
+            let audio_path: Option<String> = lock(&conn)
+                .query_row(
+                    "SELECT audio_path FROM sessions WHERE id = ?1",
+                    rusqlite::params![id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            let Some(name) = audio_path else {
+                return Ok(None);
+            };
+            if Path::new(&name).file_name() != Some(name.as_ref()) {
+                return Err(StoreError::InvalidAudioPath(name));
+            }
+            let path = recordings_dir.join(name);
+            std::fs::read(&path)
+                .map(Some)
+                .map_err(|source| StoreError::Io { path, source })
         })
         .await
     }
@@ -862,6 +900,16 @@ fn lock(conn: &Arc<Mutex<Connection>>) -> std::sync::MutexGuard<'_, Connection> 
     conn.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Échappe un champ CSV : certains viennent de la configuration (modèle,
+/// langue) et peuvent contenir n'importe quoi.
+fn csv_field(field: &str) -> String {
+    if field.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_string()
+    }
+}
+
 fn remove_if_exists(path: &Path) -> StoreResult<()> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -925,6 +973,52 @@ mod tests {
             language: "fr".to_string(),
             audio_path,
         }
+    }
+
+    #[tokio::test]
+    async fn database_and_recordings_are_closed_to_other_users() {
+        use std::os::unix::fs::PermissionsExt;
+        let (store, dir) = open_test_store();
+        store
+            .insert_session(sample_session("a", 100, None))
+            .await
+            .unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(dir.path()), 0o700);
+        assert_eq!(mode(store.recordings_dir()), 0o700);
+        for file in ["history.sqlite3", "history.sqlite3-wal", "history.sqlite3-shm"] {
+            assert_eq!(mode(&dir.path().join(file)), 0o600, "{file}");
+        }
+    }
+
+    #[tokio::test]
+    async fn session_audio_is_read_by_id_and_never_outside_recordings() {
+        let (store, dir) = open_test_store();
+        std::fs::write(store.recordings_dir().join("a.wav"), b"RIFF").unwrap();
+        std::fs::write(dir.path().join("secret"), b"secret").unwrap();
+        let outside = dir.path().join("secret").display().to_string();
+        for (id, path) in [("a", "a.wav"), ("up", "../secret"), ("abs", outside.as_str())] {
+            store
+                .insert_session(sample_session(id, 100, Some(path.to_string())))
+                .await
+                .unwrap();
+        }
+        let audio = store.read_session_audio("a").await.unwrap();
+        assert_eq!(audio.as_deref(), Some(&b"RIFF"[..]));
+        assert!(store.read_session_audio("inconnu").await.unwrap().is_none());
+        for id in ["up", "abs"] {
+            assert!(matches!(
+                store.read_session_audio(id).await,
+                Err(StoreError::InvalidAudioPath(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn csv_fields_are_quoted_when_they_contain_a_separator() {
+        assert_eq!(csv_field("large-v3"), "large-v3");
+        assert_eq!(csv_field("a,b"), "\"a,b\"");
+        assert_eq!(csv_field("a\"b"), "\"a\"\"b\"");
     }
 
     #[tokio::test]

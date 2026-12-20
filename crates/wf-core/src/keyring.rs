@@ -13,12 +13,8 @@ use crate::error::{WfError, WfResult};
 
 const SERVICE: &str = "speech-keyboard";
 
-/// Nom de l'entrée unique utilisée avant que les clés ne soient séparées par
-/// fournisseur. Toujours lue en dernier recours (voir
-/// [`get_stt_cloud_api_key`]) : la clé déjà enregistrée par une version
-/// antérieure doit continuer à fonctionner sans qu'on demande quoi que ce
-/// soit à l'utilisateur.
-const LEGACY_USERNAME: &str = "stt-cloud-api-key";
+/// Préfixe commun des entrées du trousseau.
+const USERNAME_PREFIX: &str = "stt-cloud-api-key";
 
 fn entry(username: &str) -> WfResult<Entry> {
     Entry::new(SERVICE, username).map_err(WfError::Keyring)
@@ -26,7 +22,7 @@ fn entry(username: &str) -> WfResult<Entry> {
 
 /// Nom de l'entrée d'un fournisseur donné.
 fn username_for(provider: &str) -> String {
-    format!("{LEGACY_USERNAME}:{provider}")
+    format!("{USERNAME_PREFIX}:{provider}")
 }
 
 fn read(username: &str) -> WfResult<Option<String>> {
@@ -41,16 +37,10 @@ fn read(username: &str) -> WfResult<Option<String>> {
 /// configurée pour lui : ce n'est pas une erreur, juste un état initial
 /// normal.
 ///
-/// À défaut d'entrée propre au fournisseur, la clé unique des versions
-/// antérieures est utilisée. Ce repli n'écrit rien : une lecture qui
-/// modifierait le trousseau au passage serait une surprise, et la première
-/// clé enregistrée depuis les réglages rangera de toute façon la bonne clé au
-/// bon endroit.
+/// Jamais de repli sur la clé d'un autre fournisseur : elle partirait vers un
+/// serveur auquel l'utilisateur ne l'a pas confiée.
 pub fn get_stt_cloud_api_key(provider: &str) -> WfResult<Option<String>> {
-    match read(&username_for(provider))? {
-        Some(key) => Ok(Some(key)),
-        None => read(LEGACY_USERNAME),
-    }
+    read(&username_for(provider))
 }
 
 /// Enregistre la clé API d'un fournisseur dans le trousseau de l'OS.
@@ -64,13 +54,12 @@ pub fn set_stt_cloud_api_key(provider: &str, api_key: &str) -> WfResult<()> {
 mod tests {
     use super::*;
 
-    /// Les entrées de deux fournisseurs ne doivent jamais se confondre —
-    /// c'est toute la raison d'être du nommage — ni empiéter sur l'entrée
-    /// historique, qui reste le repli de lecture.
+    /// Les entrées de deux fournisseurs ne doivent jamais se confondre : une clé
+    /// n'est envoyée qu'au service pour lequel elle a été enregistrée.
     #[test]
     fn each_provider_gets_its_own_keyring_entry() {
         assert_ne!(username_for("openai"), username_for("groq"));
-        assert_ne!(username_for("openai"), LEGACY_USERNAME);
-        assert!(username_for("groq").starts_with(LEGACY_USERNAME));
+        assert_ne!(username_for("self-hosted"), username_for("custom"));
+        assert_eq!(username_for("groq"), "stt-cloud-api-key:groq");
     }
 }

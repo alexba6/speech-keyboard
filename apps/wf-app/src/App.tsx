@@ -211,11 +211,17 @@ function App() {
   }
 
   useEffect(() => {
+    // Nombre d'événements `engine_status` reçus. La réponse d'une commande peut
+    // arriver après un événement émis plus tard qu'elle : un instantané
+    // demandé avant le dernier événement est périmé, il ne doit pas l'écraser.
+    let engineEvents = 0;
+
     function loadUiConfig() {
+      const seen = engineEvents;
       invoke<UiConfig>("ui_config").then((config) => {
         setAnchor(config.anchor);
         beepEnabled.current = config.beep;
-        setEngineReady(config.engine_ready);
+        if (seen === engineEvents) setEngineReady(config.engine_ready);
       });
     }
 
@@ -273,6 +279,7 @@ function App() {
           }
           break;
         case "engine_status":
+          engineEvents += 1;
           setEngineReady(payload.status.state === "ready");
           break;
       }

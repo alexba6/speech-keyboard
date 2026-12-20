@@ -27,6 +27,10 @@ impl WavFileWriter {
             path: path.clone(),
             source,
         })?;
+        wf_core::paths::restrict_file(&path).map_err(|source| AudioError::Wav {
+            path: path.clone(),
+            source: source.into(),
+        })?;
         Ok(Self { path, writer })
     }
 
