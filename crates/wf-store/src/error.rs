@@ -12,6 +12,9 @@ pub enum StoreError {
         source: std::io::Error,
     },
 
+    #[error("chemin audio invalide en base : {0}")]
+    InvalidAudioPath(String),
+
     #[error("tâche interrompue : {0}")]
     TaskJoin(String),
 }

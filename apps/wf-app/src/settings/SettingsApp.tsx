@@ -158,11 +158,15 @@ export function SettingsApp() {
       state?: DaemonState;
       status?: { state: "loading" | "ready" | "failed" };
     };
+    // Un événement reçu avant la réponse à l'instantané est plus récent
+    // qu'elle : l'instantané est alors ignoré (cf. `App.tsx`).
+    let engineEventSeen = false;
     const unlisten = listen<Payload>("wf-event", (event) => {
       if (event.payload.type === "state_changed" && event.payload.state) {
         setDaemonState(event.payload.state);
       }
       if (event.payload.type === "engine_status" && event.payload.status) {
+        engineEventSeen = true;
         setEngineState(event.payload.status.state);
       }
     });
@@ -172,8 +176,12 @@ export function SettingsApp() {
     unlisten.then(() => {
       api
         .engineStatus()
-        .then((status) => setEngineState(status.state))
-        .catch(() => setEngineState("loading"));
+        .then((status) => {
+          if (!engineEventSeen) setEngineState(status.state);
+        })
+        .catch(() => {
+          // Daemon pas encore publié : son premier événement donnera l'état.
+        });
     });
     return () => {
       unlisten.then((stop) => stop());

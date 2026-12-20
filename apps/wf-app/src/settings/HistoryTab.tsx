@@ -68,7 +68,7 @@ function peaksFrom(buffer: AudioBuffer): number[] {
   return peaks.map((peak) => Math.max(0.06, peak / loudest));
 }
 
-function AudioPlayer({ audioPath }: { audioPath: string }) {
+function AudioPlayer({ sessionId }: { sessionId: string }) {
   const [url, setUrl] = useState<string | null>(null);
   const [peaks, setPeaks] = useState<number[] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -90,7 +90,7 @@ function AudioPlayer({ audioPath }: { audioPath: string }) {
   async function load() {
     setLoading(true);
     try {
-      const bytes = base64ToBytes(await api.readAudio(audioPath));
+      const bytes = base64ToBytes(await api.readAudio(sessionId));
       setUrl(URL.createObjectURL(new Blob([bytes], { type: "audio/wav" })));
       try {
         const context = new AudioContext();
@@ -286,7 +286,7 @@ function Entry({
 
       <p className="entry-text">{record.text}</p>
 
-      {showPlayer && record.audio_path && <AudioPlayer audioPath={record.audio_path} />}
+      {showPlayer && record.audio_path && <AudioPlayer sessionId={record.id} />}
     </div>
   );
 }

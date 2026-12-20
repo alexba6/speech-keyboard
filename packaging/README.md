@@ -1,33 +1,32 @@
-# Installation sur une autre machine Linux
+# Installing on Linux
 
-## 1. Installer le paquet
+## Package
 
-Récupère le `.deb` depuis la [page des Releases](https://github.com/alexba6/speech-keyboard/releases)
-(produit automatiquement par `.github/workflows/release.yml` à chaque tag
-`vX.Y.Z`), puis :
+Download the `.deb` from the [Releases page](https://github.com/alexba6/speech-keyboard/releases), then:
 
 ```bash
 sudo apt install ./speech-keyboard_0.1.0_amd64.deb
 ```
 
-`apt` tire les dépendances déclarées par le paquet : webkit2gtk (le moteur de
-rendu de l'interface), GTK, ALSA et `libayatana-appindicator3` pour la
-pastille de zone de notification.
+On other distributions, use the AppImage:
 
-> Sur une distribution non-Debian, utilise l'AppImage de la même Release :
-> `chmod +x speech-keyboard_0.1.0_amd64.AppImage && ./speech-keyboard_0.1.0_amd64.AppImage`.
-> L'autostart systemd décrit plus bas fonctionne aussi, en remplaçant le
-> chemin `/usr/bin/speech-keyboard` par celui de l'AppImage.
+```bash
+chmod +x speech-keyboard_0.1.0_amd64.AppImage
+./speech-keyboard_0.1.0_amd64.AppImage
+```
 
-### GNOME : l'extension AppIndicator
+The AppImage does not put `speech-keyboard-cli` on your `PATH`. The keyboard
+shortcut needs it: build it with `cargo build --release -p wf-cli` and copy
+`target/release/speech-keyboard-cli` to a directory on your `PATH`.
 
-La pastille de zone de notification a besoin de l'extension
-[AppIndicator](https://extensions.gnome.org/extension/615/appindicator-support/),
-présente par défaut sur Ubuntu mais pas sur un GNOME standard. Sans elle,
-l'application démarre quand même : seuls le raccourci clavier et la barre
-flottante restent disponibles.
+On GNOME, the tray icon requires the
+[AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/)
+(installed by default on Ubuntu). Without it, the shortcut and the floating bar
+still work.
 
-## 2. Démarrage automatique à l'ouverture de session
+## Start at login
+
+From a clone of the repository:
 
 ```bash
 mkdir -p ~/.config/systemd/user
@@ -36,50 +35,20 @@ systemctl --user daemon-reload
 systemctl --user enable --now speech-keyboard.service
 ```
 
-Vérifier que tout va bien :
+Logs: `journalctl --user -u speech-keyboard -f`.
+To undo: `systemctl --user disable --now speech-keyboard.service`.
 
-```bash
-systemctl --user status speech-keyboard.service
-journalctl --user -u speech-keyboard -f
-```
+Only one instance runs at a time. Launching the app again opens the settings
+window of the running one.
 
-Pour désactiver le démarrage automatique :
+## Where things are stored
 
-```bash
-systemctl --user disable --now speech-keyboard.service
-```
+| What | Location |
+| --- | --- |
+| Configuration | `~/.config/speech-keyboard/config.toml` |
+| History and recordings | `~/.local/share/speech-keyboard/` |
+| Whisper models | `~/.local/share/speech-keyboard/models/` |
+| Cloud API keys | System keyring, one entry per provider |
 
-> **Une seule instance à la fois.** L'application refuse de démarrer deux
-> fois (elle affiche la fenêtre de réglages de l'instance en place) : lancer
-> `speech-keyboard` depuis le menu alors que le service tourne est donc sans danger.
-> Sans ce garde-fou, deux daemons se disputeraient le micro.
-
-## 3. Premier lancement
-
-Rien n'est préconfiguré sur une machine neuve — ces trois éléments sont
-volontairement locaux et ne voyagent pas avec le paquet :
-
-| Élément | Emplacement | Comment le mettre en place |
-| --- | --- | --- |
-| Configuration | `~/.config/speech-keyboard/config.toml` | Créée avec les valeurs par défaut au premier démarrage |
-| Modèle Whisper local (~1 Go) | `~/.local/share/speech-keyboard/models/` | Réglages → Moteur → **Télécharger** |
-| Clé API (moteur cloud) | Trousseau système | Réglages → Moteur → Cloud → **Enregistrer** |
-
-L'historique et les fichiers audio vivent dans `~/.local/share/speech-keyboard/`.
-
-## 4. Raccourci clavier
-
-Réglages → Barre flottante → **Installer** ajoute `Super + Maj + D` aux
-raccourcis personnalisés de GNOME. Sur un autre environnement de bureau, il
-faut créer le raccourci à la main en lui faisant exécuter :
-
-```
-speech-keyboard-cli toggle
-```
-
-## Construire soi-même plutôt que d'installer un paquet
-
-```bash
-just deps-linux   # dépendances de compilation (Debian/Ubuntu)
-just package      # produit le .deb et l'AppImage dans target/release/bundle/
-```
+Directories are created with mode `0700`, and the database, configuration and
+recordings with mode `0600`.

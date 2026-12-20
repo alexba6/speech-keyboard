@@ -3,6 +3,7 @@ set shell := ["bash", "-uc"]
 data_home := env_var_or_default("XDG_DATA_HOME", env_var("HOME") + "/.local/share")
 model_dir := data_home + "/speech-keyboard/models"
 model_file := model_dir + "/ggml-large-v3-turbo-q5_0.bin"
+model_sha256 := "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"
 model_url := "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin"
 
 # Installe les dépendances système nécessaires à la compilation sous Linux :
@@ -21,7 +22,9 @@ deps-linux:
 # le répertoire de données XDG utilisé par wf-core::paths::models_dir.
 fetch-model:
     mkdir -p "{{model_dir}}"
-    curl -L --fail -o "{{model_file}}" "{{model_url}}"
+    curl -L --fail -o "{{model_file}}.part" "{{model_url}}"
+    echo "{{model_sha256}}  {{model_file}}.part" | sha256sum --check
+    mv "{{model_file}}.part" "{{model_file}}"
     @echo "Modèle téléchargé dans {{model_file}}"
 
 # Lance l'application complète en mode développement (shell Tauri + daemon

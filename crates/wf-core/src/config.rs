@@ -318,16 +318,18 @@ impl Config {
 
     pub fn save(&self, path: &Path) -> WfResult<()> {
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|source| WfError::Io {
+            paths::create_private_dir(parent).map_err(|source| WfError::Io {
                 path: parent.to_path_buf(),
                 source,
             })?;
         }
         let serialized = toml::to_string_pretty(self)?;
-        fs::write(path, serialized).map_err(|source| WfError::Io {
-            path: path.to_path_buf(),
-            source,
-        })
+        fs::write(path, serialized)
+            .and_then(|()| paths::restrict_file(path))
+            .map_err(|source| WfError::Io {
+                path: path.to_path_buf(),
+                source,
+            })
     }
 }
 

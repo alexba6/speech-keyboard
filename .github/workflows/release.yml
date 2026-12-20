@@ -1,30 +1,29 @@
 name: Release
 
-# Publie une Release GitHub (brouillon) avec le .deb et l'AppImage dès qu'un
-# tag `vX.Y.Z` est poussé. `workflow_dispatch` permet de déclencher un build
-# de vérification sans publier quoi que ce soit.
+# Un tag `vX.Y.Z` construit le .deb et l'AppImage et les attache à une Release
+# en brouillon. `workflow_dispatch` construit sans rien publier.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
 
+# Lecture seule par défaut : seul le job `release`, qui n'exécute aucun code du
+# projet ni de ses dépendances, reçoit le droit d'écrire.
 permissions:
-  contents: write # nécessaire pour créer la Release et y attacher les paquets
+  contents: read
 
 jobs:
-  linux:
-    # Volontairement 22.04 et non 24.04 : la glibc du runner fixe la version
-    # MINIMALE des distributions cibles. Un binaire construit sur 22.04
-    # tourne sur 22.04 et 24.04 ; l'inverse est faux.
+  build:
+    # 22.04 et non 24.04 : la glibc du runner fixe la version minimale des
+    # distributions sur lesquelles le binaire tournera.
     runs-on: ubuntu-22.04
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      # Mêmes paquets que la cible `deps-linux` du justfile : cpal
-      # (libasound2), whisper-rs (cmake/clang, et libc6-dev-i386 pour un bug
-      # connu de bindgen sur Ubuntu), Tauri v2 (webkit2gtk) et la pastille de
-      # zone de notification (appindicator).
+      # Mêmes paquets que la cible `deps-linux` du justfile.
       - name: Dépendances système
         run: |
           sudo apt-get update
@@ -34,19 +33,18 @@ jobs:
             libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev \
             libayatana-appindicator3-dev librsvg2-dev patchelf
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      # whisper.cpp est long à compiler : sans ce cache, chaque build repart
-      # de zéro (~10 min de plus).
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          workspaces: ". -> target"
+          toolchain: stable
 
-      - uses: pnpm/action-setup@v4
+      # whisper.cpp est long à compiler.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 10
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: pnpm
@@ -56,56 +54,47 @@ jobs:
         working-directory: apps/wf-app
         run: pnpm install --frozen-lockfile
 
-      - name: Vérifications
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      # Le raccourci GNOME exécute `speech-keyboard-cli`, que `tauri build` ne
+      # construit pas : il est ajouté au .deb par `bundle.linux.deb.files`.
+      - name: Paquets
         run: |
-          cargo test --workspace
-          cd apps/wf-app && pnpm exec tsc --noEmit
+          cargo build --release --locked -p wf-cli
+          cd apps/wf-app
+          pnpm tauri build --bundles deb,appimage -- --locked
 
-      # Le raccourci clavier GNOME installé depuis les réglages exécute
-      # `speech-keyboard-cli toggle` : ce binaire doit donc être dans le paquet, alors que
-      # `tauri build` ne construit que l'application. Il est repris par
-      # `bundle.linux.deb.files` (tauri.conf.json).
-      - name: Construire wf-cli
-        run: cargo build --release -p wf-cli
-
-      - uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          projectPath: apps/wf-app
-          # Vide hors d'un tag : `tauri-action` se contente alors de
-          # construire, sans créer de Release. Sans cette condition, un
-          # lancement manuel depuis `main` publierait une release taguée
-          # « main », puisque `github.ref_name` vaut le nom de la branche.
-          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
-          releaseName: ${{ startsWith(github.ref, 'refs/tags/') && format('Speech Keyboard {0}', github.ref_name) || '' }}
-          # Brouillon : tu relis et publies à la main. Le modèle Whisper
-          # (~1 Go) n'est pas empaqueté, il se télécharge au premier
-          # lancement depuis les réglages.
-          releaseDraft: true
-          releaseBody: |
-            Installation sur Debian/Ubuntu :
-
-            ```
-            sudo apt install ./speech-keyboard_VERSION_amd64.deb
-            ```
-
-            Puis, pour démarrer automatiquement à l'ouverture de session,
-            voir `packaging/README.md` (service systemd utilisateur).
-
-            Au premier lancement : ouvrir les réglages depuis la pastille de
-            la zone de notification, choisir le moteur, et télécharger le
-            modèle local (~1 Go) ou saisir une clé API.
-          args: --bundles deb,appimage
-
-      # Toujours déposés sur la page du run, y compris hors tag : c'est ce
-      # qui permet de récupérer un paquet pour tester sans publier de
-      # version. GitHub les conserve 90 jours par défaut.
-      - name: Déposer les paquets en artefacts
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: speech-keyboard-linux
           if-no-files-found: error
           path: |
             target/release/bundle/deb/*.deb
             target/release/bundle/appimage/*.AppImage
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: speech-keyboard-linux
+          path: dist
+
+      - name: Release en brouillon
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          find . -type f \( -name '*.deb' -o -name '*.AppImage' \) -exec mv {} . \;
+          sha256sum ./*.deb ./*.AppImage > SHA256SUMS
+          gh release create "$TAG" --draft --verify-tag \
+            --title "Speech Keyboard $TAG" --generate-notes \
+            ./*.deb ./*.AppImage SHA256SUMS

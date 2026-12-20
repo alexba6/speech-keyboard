@@ -31,6 +31,7 @@ reqwest = { workspace = true }
 # fichier, à écrire au fur et à mesure et à afficher pendant.
 futures-util = { version = "0.3", default-features = false }
 base64 = "0.22"
+sha2 = "0.10"
 
 # Accès direct GTK/GDK pour les ajustements de fenêtre que l'API Tauri n'expose
 # pas : type de fenêtre (évite le bandeau de titre que Mutter ajoute malgré

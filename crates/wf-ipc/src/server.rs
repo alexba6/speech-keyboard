@@ -53,9 +53,10 @@ where
     let path = unix_socket_path()?;
     remove_orphan_socket(&path)?;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(IpcError::Io)?;
+        wf_core::paths::create_private_dir(parent).map_err(IpcError::Io)?;
     }
     let listener = UnixListener::bind(&path).map_err(IpcError::Io)?;
+    wf_core::paths::restrict_file(&path).map_err(IpcError::Io)?;
     info!(path = %path.display(), "serveur IPC en écoute (socket Unix)");
 
     loop {
