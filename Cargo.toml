@@ -11,6 +11,7 @@ members = [
     "crates/wf-cli",
     "apps/wf-app/src-tauri",
 ]
+exclude = ["vendor/arboard"]
 
 [workspace.package]
 version = "0.1.0"
@@ -44,6 +45,14 @@ arboard = { version = "3", default-features = false }
 rusqlite = { version = "0.44", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+# arboard 3.7.0 annonce `text/plain;charset=utf-8` et `text/plain;charset=UTF-8`
+# sous X11 mais refuse de les servir. Mutter masque le défaut pour la forme en
+# minuscules (il demande `UTF8_STRING`), pas pour l'autre ni pour les clients X11.
+# À retirer dès qu'une version publiée contient le correctif :
+# https://github.com/1Password/arboard/pull/261 (voir vendor/README.md).
+[patch.crates-io]
+arboard = { path = "vendor/arboard" }
 
 [profile.dev]
 debug = 1

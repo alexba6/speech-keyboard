@@ -15,3 +15,6 @@ tracing = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 arboard = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = "0.13"
