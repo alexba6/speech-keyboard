@@ -1,0 +1,95 @@
+# Équivalent GitLab de .github/workflows/release.yml, pour gitlab.kl4.net.
+#   - Tag `vX.Y.Z` : tests, .deb, puis Release avec le .deb attaché.
+#   - « Run pipeline » (ou API) : tests et .deb (en artefact), sans rien publier.
+# Seul le .deb est construit ici ; l'AppImage reste propre à GitHub.
+workflow:
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+    - if: $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"
+
+stages:
+  - test
+  - package
+  - release
+
+# Tests et paquet sont deux jobs séparés : le runner coupe tout job à 1000 s, et
+# whisper.cpp est long à compiler.
+.build:
+  # 22.04 et non 24.04 : la glibc de l'image fixe la version minimale des
+  # distributions sur lesquelles le binaire tournera.
+  image: ubuntu:22.04
+  variables:
+    DEBIAN_FRONTEND: noninteractive
+    CARGO_INCREMENTAL: "0"
+    # Sans cela, whisper.cpp est compilé pour le CPU du runner (`-march=native`) et
+    # peut planter sur une autre machine. Reste requis : AVX2 (Haswell, 2013).
+    GGML_NATIVE: "OFF"
+    NODE_VERSION: "22.24.0"
+    NODE_SHA256: d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2
+  before_script:
+    # Mêmes paquets que la cible `deps-linux` du justfile, plus de quoi
+    # télécharger les outils, absents de l'image.
+    - apt-get update -q
+    - >-
+      apt-get install -yq --no-install-recommends
+      ca-certificates curl xz-utils
+      libasound2-dev pkg-config build-essential
+      cmake clang libclang-dev libc6-dev-i386
+      libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev
+      libayatana-appindicator3-dev librsvg2-dev patchelf
+    - curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+    - export PATH="$HOME/.cargo/bin:$PATH"
+    - curl -fsSLo /tmp/node.tar.xz "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz"
+    - echo "$NODE_SHA256  /tmp/node.tar.xz" | sha256sum --check
+    - tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1
+    - npm install -g pnpm@10
+    - (cd apps/wf-app && pnpm install --frozen-lockfile)
+
+test:
+  extends: .build
+  stage: test
+  script:
+    - cargo test --workspace --locked
+
+# Le raccourci GNOME exécute `speech-keyboard-cli`, que `tauri build` ne
+# construit pas : il est ajouté au .deb par `bundle.linux.deb.files`.
+deb:
+  extends: .build
+  stage: package
+  script:
+    - cargo build --release --locked -p wf-cli
+    - (cd apps/wf-app && pnpm tauri build --bundles deb -- --locked)
+  artifacts:
+    name: speech-keyboard-deb
+    paths:
+      - target/release/bundle/deb/*.deb
+    expire_in: 30 days
+
+# N'exécute aucun code du projet. Le .deb est déposé dans le registre de paquets
+# (les artefacts expirent, pas lui), puis lié à la Release. Contrairement à
+# GitHub, GitLab n'a pas de brouillon : la Release est visible aussitôt.
+release:
+  stage: release
+  image: alpine:3.22
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+  variables:
+    GIT_STRATEGY: none
+  before_script:
+    - apk add --no-cache curl jq
+  script:
+    - cd target/release/bundle/deb
+    - sha256sum *.deb > SHA256SUMS
+    - PACKAGE_URL="$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/speech-keyboard/${CI_COMMIT_TAG#v}"
+    - |
+      links='[]'
+      for file in *.deb SHA256SUMS; do
+        curl -fsS --header "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file "$file" "$PACKAGE_URL/$file"
+        links=$(echo "$links" | jq -c --arg name "$file" --arg url "$PACKAGE_URL/$file" \
+          '. + [{name: $name, url: $url, link_type: "package"}]')
+      done
+    - |
+      jq -n --arg tag "$CI_COMMIT_TAG" --argjson links "$links" \
+        '{tag_name: $tag, name: "Speech Keyboard \($tag)", description: "Speech Keyboard \($tag)", assets: {links: $links}}' |
+        curl -fsS --header "JOB-TOKEN: $CI_JOB_TOKEN" --header "Content-Type: application/json" \
+          --data @- "$CI_API_V4_URL/projects/$CI_PROJECT_ID/releases"

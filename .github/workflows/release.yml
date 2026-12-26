@@ -17,6 +17,10 @@ jobs:
     # 22.04 et non 24.04 : la glibc du runner fixe la version minimale des
     # distributions sur lesquelles le binaire tournera.
     runs-on: ubuntu-22.04
+    env:
+      # Sans cela, whisper.cpp est compilé pour le CPU du runner (`-march=native`)
+      # et peut planter sur une autre machine. Reste requis : AVX2 (Haswell, 2013).
+      GGML_NATIVE: "OFF"
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
